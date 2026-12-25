@@ -1,0 +1,9 @@
+import "./models.vrd"
+
+pred isOrgMember(actor, membership, orgId) {
+  membership.userId == actor.id && membership.orgId == orgId && membership.active
+}
+
+policy Project.read(actor, row, membership) {
+  actor.isActive && (actor.role == "admin" || isOrgMember(actor, membership, row.orgId))
+}

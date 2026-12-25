@@ -1,0 +1,45 @@
+// Multi-tenant SaaS invoices: IDOR protection, PII boundaries, and state transitions.
+
+model Invoice {
+  id: Id
+  ownerId: Id
+  amount: Int invariant { amount >= 0 }
+  @pii taxId: String
+  status: State<Draft | Issued | Paid | Cancelled>
+}
+
+state Invoice.status {
+  Draft -> Issued | Cancelled
+  Issued -> Paid | Cancelled
+}
+
+policy Invoice.read(actor, row) {
+  actor.isActive && (actor.id == row.ownerId || actor.role == "admin")
+}
+
+policy Invoice.delete(actor, row) {
+  actor.isActive && actor.role == "admin"
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET getInvoice(actor: AuthUser, id: Id) -> { id: Id, amount: Int, status: Invoice.status }
+  effects { db.read(Invoice) }
+  requires { actor.isActive }
+{
+  let inv = db.Invoice.get(id)
+  guard actor.id == inv.ownerId || actor.role == "admin" else deny(403)
+  return { id: inv.id, amount: inv.amount, status: inv.status }
+}
+
+@human_only
+@rate_limit(max: 10, per: "1m")
+endpoint DELETE deleteInvoice(actor: AuthUser, id: Id) -> { deleted: Bool }
+  effects { db.read(Invoice), db.delete(Invoice) }
+  requires { actor.isActive }
+{
+  let inv = db.Invoice.get(id)
+  guard actor.role == "admin" else deny(403)
+  transition inv.status -> Cancelled
+  db.Invoice.delete(id)
+  return { deleted: true }
+}

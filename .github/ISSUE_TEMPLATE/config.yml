@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/suchenz/verdict/security/advisories/new
+    about: Please do not open public issues with working exploits or soundness bypasses against downstream deployments. See SECURITY.md.

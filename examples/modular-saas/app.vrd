@@ -1,0 +1,25 @@
+import "./models.vrd"
+import "./policies.vrd"
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET getProject(actor: AuthUser, projectId: Id, membershipId: Id) -> { id: Id, orgId: Id, name: String, status: Project.status }
+  effects { db.read(Project), db.read(Membership) }
+  requires { actor.isActive }
+{
+  let project = db.Project.get(projectId)
+  let membership = db.Membership.get(membershipId)
+  guard actor.role == "admin" || isOrgMember(actor, membership, project.orgId) else deny(403)
+  return { id: project.id, orgId: project.orgId, name: project.name, status: project.status }
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET listOrgProjects(actor: AuthUser, membershipId: Id, limit: Int, offset: Int) -> List<{ id: Id, orgId: Id, name: String, status: Project.status }>
+  effects { db.read(Project), db.read(Membership) }
+  requires { actor.isActive }
+{
+  guard limit >= 1 && limit <= 100 && offset >= 0 else deny(400)
+  let membership = db.Membership.get(membershipId)
+  guard membership.userId == actor.id && membership.active else deny(403)
+  let projects = db.Project.list({ orgId: membership.orgId }, { limit: limit, offset: offset })
+  return project(projects, ["id", "orgId", "name", "status"])
+}

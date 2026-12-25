@@ -1,0 +1,43 @@
+{
+  "name": "@verdict/lsp",
+  "version": "0.8.0",
+  "description": "Stdio Language Server Protocol server for Verdict (.vrd) backend specifications with no external LSP-framework dependencies.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "keywords": ["verdict", "lsp", "language-server", "vscode"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suchenz/verdict.git",
+    "directory": "packages/lsp"
+  },
+  "homepage": "https://github.com/suchenz/verdict#readme",
+  "bugs": {
+    "url": "https://github.com/suchenz/verdict/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "verdict-lsp": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@verdict/compiler": "workspace:*"
+  }
+}

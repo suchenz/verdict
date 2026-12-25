@@ -1,0 +1,38 @@
+{
+  "name": "@verdict/cli",
+  "version": "0.8.0",
+  "description": "CLI for checking, locking, building, and serving MCP for Verdict (.vrd) backend specifications.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "keywords": ["verdict", "cli", "formal-verification", "security", "mcp"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suchenz/verdict.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/suchenz/verdict#readme",
+  "bugs": {
+    "url": "https://github.com/suchenz/verdict/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "verdict": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@verdict/audit": "workspace:*",
+    "@verdict/compiler": "workspace:*",
+    "@verdict/lsp": "workspace:*",
+    "@verdict/mcp": "workspace:*"
+  }
+}

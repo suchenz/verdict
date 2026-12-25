@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Verdict",
+  "scopeName": "source.verdict",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#annotations" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#httpMethods" },
+    { "include": "#types" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.verdict", "match": "//.*$" },
+        { "name": "comment.block.verdict", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        { "name": "entity.name.tag.annotation.verdict", "match": "@[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.verdict",
+          "match": "\\b(import|from|model|state|pred|policy|endpoint|extern|fn|transaction|effects|requires|ensures|invariant|let|guard|else|deny|if|transition|return|true|false|null)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.verdict",
+          "match": "\\b(db|http|log|sanitize|redact|anonymize|project)\\b"
+        }
+      ]
+    },
+    "httpMethods": {
+      "patterns": [
+        {
+          "name": "constant.language.http.verdict",
+          "match": "\\b(GET|POST|PUT|PATCH|DELETE)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.verdict",
+          "match": "\\b(Id|Int|String|Bool|State|List|Option|AuthUser)\\b"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.verdict",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "name": "constant.character.escape.verdict", "match": "\\\\." }]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [{ "name": "constant.numeric.integer.verdict", "match": "\\b[0-9]+\\b" }]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.verdict", "match": "->|&&|\\|\\||==|!=|<=|>=|[<>+\\-*/=!]" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,412 @@
+{
+  "version": "0.5.0",
+  "file": "C:\\Projekt\\verdict\\examples\\existing-saas-audit\\.verdict\\policies.vrd",
+  "hash": "658375183149d1c5774eaf3088330c626a2e6d72bd6c74a00dae45a7418d4ef0",
+  "spec": {
+    "models": [
+      {
+        "name": "Invoice",
+        "annotations": [],
+        "fields": [
+          {
+            "name": "amount",
+            "type": "Int",
+            "annotations": [],
+            "invariant": "(amount >= 0)"
+          },
+          {
+            "name": "customerEmail",
+            "type": "String",
+            "annotations": [
+              "@pii"
+            ],
+            "invariant": null
+          },
+          {
+            "name": "id",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "ownerId",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          }
+        ]
+      },
+      {
+        "name": "Membership",
+        "annotations": [],
+        "fields": [
+          {
+            "name": "active",
+            "type": "Bool",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "id",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "orgId",
+            "type": "Id",
+            "annotations": [
+              "@ref(Org)"
+            ],
+            "invariant": null
+          },
+          {
+            "name": "userId",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          }
+        ]
+      },
+      {
+        "name": "Org",
+        "annotations": [],
+        "fields": [
+          {
+            "name": "id",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "name",
+            "type": "String",
+            "annotations": [],
+            "invariant": null
+          }
+        ]
+      },
+      {
+        "name": "Project",
+        "annotations": [],
+        "fields": [
+          {
+            "name": "id",
+            "type": "Id",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "name",
+            "type": "String",
+            "annotations": [],
+            "invariant": null
+          },
+          {
+            "name": "orgId",
+            "type": "Id",
+            "annotations": [
+              "@ref(Org)"
+            ],
+            "invariant": null
+          },
+          {
+            "name": "status",
+            "type": "State<Active | Archived>",
+            "annotations": [],
+            "invariant": null
+          }
+        ]
+      }
+    ],
+    "states": [
+      {
+        "modelName": "Project",
+        "fieldName": "status",
+        "transitions": [
+          {
+            "from": "Active",
+            "to": [
+              "Archived"
+            ]
+          }
+        ]
+      }
+    ],
+    "policies": [
+      {
+        "modelName": "Invoice",
+        "action": "create",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.ownerId == actor.id)))"
+      },
+      {
+        "modelName": "Invoice",
+        "action": "delete",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.ownerId == actor.id)))"
+      },
+      {
+        "modelName": "Invoice",
+        "action": "read",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.ownerId == actor.id)))"
+      },
+      {
+        "modelName": "Invoice",
+        "action": "write",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.ownerId == actor.id)))"
+      },
+      {
+        "modelName": "Membership",
+        "action": "create",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.userId == actor.id)))"
+      },
+      {
+        "modelName": "Membership",
+        "action": "delete",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.userId == actor.id)))"
+      },
+      {
+        "modelName": "Membership",
+        "action": "read",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.userId == actor.id)))"
+      },
+      {
+        "modelName": "Membership",
+        "action": "write",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || (row.userId == actor.id)))"
+      },
+      {
+        "modelName": "Org",
+        "action": "create",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && (actor.role == \"admin\"))"
+      },
+      {
+        "modelName": "Org",
+        "action": "delete",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && (actor.role == \"admin\"))"
+      },
+      {
+        "modelName": "Org",
+        "action": "read",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && (actor.role == \"admin\"))"
+      },
+      {
+        "modelName": "Org",
+        "action": "write",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && (actor.role == \"admin\"))"
+      },
+      {
+        "modelName": "Project",
+        "action": "create",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          }
+        ],
+        "body": "(actor.isActive && (actor.role == \"admin\"))"
+      },
+      {
+        "modelName": "Project",
+        "action": "delete",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          },
+          {
+            "name": "membership",
+            "type": "Membership"
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || isOrgMember(actor, membership, row.orgId)))"
+      },
+      {
+        "modelName": "Project",
+        "action": "read",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          },
+          {
+            "name": "membership",
+            "type": "Membership"
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || isOrgMember(actor, membership, row.orgId)))"
+      },
+      {
+        "modelName": "Project",
+        "action": "write",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "row",
+            "type": null
+          },
+          {
+            "name": "membership",
+            "type": "Membership"
+          }
+        ],
+        "body": "(actor.isActive && ((actor.role == \"admin\") || isOrgMember(actor, membership, row.orgId)))"
+      }
+    ],
+    "endpoints": [],
+    "preds": [
+      {
+        "name": "isOrgMember",
+        "params": [
+          {
+            "name": "actor",
+            "type": null
+          },
+          {
+            "name": "membership",
+            "type": null
+          },
+          {
+            "name": "orgId",
+            "type": null
+          }
+        ],
+        "body": "(((membership.userId == actor.id) && (membership.orgId == orgId)) && membership.active)"
+      }
+    ]
+  }
+}

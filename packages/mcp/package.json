@@ -1,0 +1,46 @@
+{
+  "name": "@verdict/mcp",
+  "version": "0.8.0",
+  "description": "MCP stdio server exposing Verdict verification, codegen, spec-lock, diagnostics, and examples to AI coding agents.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": ["dist", "examples", "README.md", "LICENSE"],
+  "keywords": ["verdict", "mcp", "ai-agents", "formal-verification"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suchenz/verdict.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://github.com/suchenz/verdict#readme",
+  "bugs": {
+    "url": "https://github.com/suchenz/verdict/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "verdict-mcp": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/copy-examples.mjs && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@verdict/audit": "workspace:*",
+    "@verdict/compiler": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

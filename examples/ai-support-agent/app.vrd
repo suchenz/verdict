@@ -1,0 +1,44 @@
+// Flagship agentic AI defense: untrusted prompt inputs, approval gates, PII redaction, and egress allowlists.
+
+model Ticket {
+  id: Id
+  customerId: Id
+  @untrusted body: String
+  @pii customerEmail: String
+  note: String
+  reply: String
+  refundCents: Int invariant { refundCents >= 0 }
+  status: State<Open | PendingApproval | Resolved | Closed>
+}
+
+state Ticket.status {
+  Open -> PendingApproval | Resolved | Closed
+  PendingApproval -> Resolved | Closed
+  Resolved -> Closed
+}
+
+policy Ticket.reply(actor, row) {
+  actor.isActive && (actor.role == "support" || actor.role == "agent")
+}
+
+@egress_allow(["https://api.stripe.com"])
+@agent_allowed(scopes: ["tickets:reply"])
+@require_approval
+@rate_limit(max: 30, per: "1m")
+endpoint POST handleTicket(actor: AuthUser, id: Id, reply: String) -> { status: Ticket.status }
+  effects { db.read(Ticket), db.write(Ticket), log.write, http.post }
+  requires { actor.isActive }
+{
+  let ticket = db.Ticket.get(id)
+  guard actor.role == "support" || actor.role == "agent" else deny(403)
+  let cleanBody = sanitize(ticket.body)
+  let maskedEmail = redact(ticket.customerEmail)
+  log.info("handling ticket", maskedEmail)
+  if ticket.refundCents > 0 {
+    guard approval.verify({ ticketId: ticket.id, amount: ticket.refundCents }) else deny(403)
+    http.post("https://api.stripe.com/v1/refunds", { ticketId: ticket.id, amount: ticket.refundCents })
+  }
+  transition ticket.status -> Resolved
+  db.Ticket.update(id, { status: "Resolved", note: cleanBody, reply: reply })
+  return { status: ticket.status }
+}

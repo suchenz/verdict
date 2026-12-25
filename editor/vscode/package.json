@@ -1,0 +1,78 @@
+{
+  "name": "verdict-language",
+  "displayName": "Verdict (.vrd)",
+  "description": "Syntax highlighting, language configuration, and LSP integration for Verdict backend specifications.",
+  "version": "0.8.0",
+  "publisher": "verdict",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suchenz/verdict.git",
+    "directory": "editor/vscode"
+  },
+  "homepage": "https://github.com/suchenz/verdict#readme",
+  "bugs": {
+    "url": "https://github.com/suchenz/verdict/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:verdict"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "verdict.lsp.command",
+        "verdict.lsp.args"
+      ]
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "verdict",
+        "aliases": ["Verdict", "verdict"],
+        "extensions": [".vrd"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "verdict",
+        "scopeName": "source.verdict",
+        "path": "./verdict.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Verdict",
+      "properties": {
+        "verdict.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Verdict Language Server for .vrd files."
+        },
+        "verdict.lsp.command": {
+          "type": "string",
+          "scope": "machine",
+          "default": "verdict",
+          "description": "Executable used to launch the Verdict Language Server."
+        },
+        "verdict.lsp.args": {
+          "type": "array",
+          "scope": "machine",
+          "items": { "type": "string" },
+          "default": ["lsp"],
+          "description": "Arguments passed to the Verdict Language Server command."
+        },
+        "verdict.lsp.solver": {
+          "type": "string",
+          "enum": ["builtin", "auto", "z3"],
+          "default": "builtin",
+          "description": "Verification solver mode passed to the Verdict Language Server."
+        }
+      }
+    }
+  }
+}

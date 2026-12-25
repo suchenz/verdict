@@ -1,0 +1,49 @@
+---
+name: verdict
+description: Write, check, lock, migrate, build, and fix Verdict (.vrd) v0.8 backend specifications with multi-file modules, reusable pred, block-scoped atomic transactions, blind increment with Model.credit, runtime 409 state-machine guards, findFirst, orderBy, @unique/@index DDL, HTTP @untrusted taint, @agent_allowed(maxTotal, per) rolling budgets, durable SQLite/Postgres stores, @verdict/runtime/auth (HMAC/API keys/JWT/JWKS), OpenAPI 3.1 + mcp-tools.ts codegen, bounded pagination, builtin QF_LIA + Z3 verification, LSP server (verdict lsp), starter templates (verdict init --template), and multi-file MCP tools.
+license: Apache-2.0
+---
+
+# Verdict (v0.8)
+
+Verdict compiles single- and multi-file `.vrd` specs into verified Hono/Zod servers (`server.ts`), zero-dependency typed clients (`client.ts`), SQL DDL (`schema.sql` for SQLite or PostgreSQL), `verdict.json` proof certificates, OpenAPI 3.1.0 (`openapi.json`), and typed AI agent tool dispatchers (`mcp-tools.ts`, excluding `@human_only` endpoints).
+
+## Agent loop
+
+1. Organize larger apps into `models.vrd`, `policies.vrd` (shared `pred` + `policy`), and `app.vrd` (endpoints importing them).
+2. Prefer MCP tools (`verdict_check`, `verdict_build`, `verdict_lock`, `verdict_diff`, `verdict_migrate`, `verdict_explain`, `verdict_examples`, `verdict_import`, `verdict_audit`) when connected. Pass `file` for disk multi-file specs, `files` for virtual module maps, `solver` (`auto`, `builtin`, `z3`), and `dialect` (`sqlite`, `postgres` on `verdict_build` and `verdict_migrate`). Or run:
+   ```bash
+   node packages/cli/dist/cli.js check <file.vrd> --solver auto --format json
+   ```
+   Pass `--lock <file.vrd.lock.json>` when a lockfile exists (`0.2.0` through `0.8.0` lockfiles accepted). Use `verdict diff <old> <new> [--format human|json|markdown] [--solver auto|builtin|z3] [--fail-on-widening]` for semantic policy/invariant diffs with counterexamples, `verdict migrate <file.vrd> --from <lockfile> --dialect sqlite|postgres --out <dir>` for fail-closed schema migrations, `verdict init [dir] --template minimal|saas|agent-api|workers` for verified project starters, and `verdict lsp [--solver auto|builtin|z3]` for editor LSP integration.
+   For existing SaaS or web apps (any language/framework), run shadow-audit mode without rewriting the backend:
+   ```bash
+   node packages/cli/dist/cli.js audit init <app-dir>
+   node packages/cli/dist/cli.js audit lock <app-dir>
+   node packages/cli/dist/cli.js audit check <app-dir> --strict --discover --format json
+   node packages/cli/dist/cli.js audit sync <app-dir> --mark-declared
+   ```
+3. Never weaken a `policy`, `pred`, `invariant`, `@pii`, `@secret`, `@untrusted`, `@ref`, `@unique`, `@index`, `@rate_limit`, `@human_only`, `@require_approval`, `@agent_allowed`, or `@egress_allow` rule.
+4. Fix `VRD-E403` by simplifying branching or running `--solver z3`. Bound list pagination (`limit >= 1 && limit <= 100 && offset >= 0`) and pass declared fields with `"asc"`/`"desc"` in `orderBy`. Put `db.<Model>.get`/`find`/`findFirst`, guards, updates, and `return` inside `transaction { ... }` to avoid `VRD-W401`. Use `db.<Model>.increment(id, { field: delta })` with `policy <Model>.credit` for write-only cross-tenant numeric deltas. Pass `http.*` and `extern fn` `String`/`Id` returns through `sanitize(...)` before writes or outbound calls (`VRD-E601`). Use `extern fn` (with `@readonly`, `@pii_sink`, `@allow_pii`, `@allow_untrusted`, and `requires`) for host integrations, declare `extern.<name>` in `effects { ... }` (`VRD-E510`), keep mutating extern calls outside `transaction { ... }` (`VRD-W511`), and wire `options.externs` (`VerdictExterns`) in `createVerdictApp`. Use `clock.now()` / `clock.nowSeconds()` for trusted server timestamps instead of accepting caller-supplied time. On `@require_approval` endpoints, use `guard approval.verify({ ... }) else deny(403)` bound to sensitive arguments instead of unsigned boolean flags (`VRD-W605`).
+5. Generated `server.ts` enforces state transitions at runtime with `assertStateTransition` and conditional `{ where: { <field>: { in: [...] } } }` (`409 Conflict`). `CreateRecordInput<T>` keeps `id` optional while requiring all other fields. Pass `createRateLimiter`, `createIdempotencyStore`, `createAgentBudgetStore`, and `verifyApproval` in `VerdictAppOptions` for durable SQLite/PostgreSQL stores (`@verdict/runtime/sqlite`, `@verdict/runtime/postgres`) and signed single-use approval verification (`createHmacApprovalVerifier`). Use `@verdict/runtime/auth` for Web Crypto HMAC webhooks, approval tokens, API keys, and JWT/JWKS actor resolvers (including `isRevoked`, `requiredAmr`, and `requiredAcr` hooks on `createJwtActorResolver`).
+6. Run `verdict build` (with `--dialect postgres` for PostgreSQL DDL) once `ok` is `true` and `errorCount` is `0`.
+
+## Diagnostic map
+
+- `VRD-E001`..`VRD-E013` — lexer and parser errors.
+- `VRD-E020` / `VRD-E021` — circular, missing, non-`.vrd`, or out-of-root module import.
+- `VRD-E101`..`VRD-E105` — duplicate symbols, undefined refs, type mismatches (including `findFirst`, `orderBy`, `update`, and `increment`), invalid `@ref`/`@unique`/`@index`.
+- `VRD-E106` — unnarrowed `Option<T>` after `db.<Model>.find(...)` or `db.<Model>.findFirst(...)`.
+- `VRD-E107` — recursive `pred` cycle.
+- `VRD-E201` / `VRD-E202` — access control bypass (`get`, `find`, `findFirst`, `create`, `increment` with `credit`/`debit`, relational chains, `list`).
+- `VRD-E301` / `VRD-E302` — `@secret` or `@pii` leak.
+- `VRD-E401` / `VRD-E402` — invariant or `ensures` counterexample.
+- `VRD-E403` — fail-closed incomplete verification (`unknown` or `> 32` paths).
+- `VRD-W401` — warning for pre-transaction read mutated inside `transaction { ... }` (TOCTOU risk).
+- `VRD-E501`..`VRD-E504` / `VRD-E510` — state machine or effect error (including missing `extern.<name>`).
+- `VRD-W511` — warning when a non-`@readonly` `extern fn` is called inside `transaction { ... }` (external side effects do not roll back).
+- `VRD-E601`..`VRD-E607` — agentic security violations (`@untrusted`, `@rate_limit`, `@human_only`, SSRF, `@require_approval`, unbounded `@agent_allowed`, unbounded pagination).
+- `VRD-W605` — warning for `@require_approval` guard using an unsigned boolean flag instead of `approval.verify({ ... })`.
+- `VRD-E701` — spec-lock anti-tampering failure.
+- `VRD-A101`..`VRD-A105` — shadow-audit drift errors/warnings (`sourceFile` changed, schema changed, pending/missing mapping, unmapped `.vrd` endpoint, newly discovered route).
+- `VRD-A201`..`VRD-A213` — advisory static security warnings in `@verdict/audit` (weak password hashing, insecure auth cookies, account enumeration, missing auth route rate limits, OAuth callback missing `state`/PKCE, unauthenticated `verify_jwt = false` Edge Functions / webhook replay `NaN` bypass, unguarded `process.env.*` secret comparisons like `Bearer undefined`, permissive RLS `USING (true)` on mutations or sensitive/tenant `SELECT`, SQL `SECURITY DEFINER`/privilege clobbering/`@secret` exposure/token-expiry flaws, fail-open crypto/SSRF/webhook-idempotency guards, unverified or offline JWT decoding, raw query/filter interpolation and authenticated wildcard CORS, and unsafe payment SDK calls missing idempotency keys, looking up Stripe customers by email, or lacking route rate limits; route discovery also infers SDK `extern fn` stubs for Stripe, email/SMS, AI, and S3/R2 calls; suppress per finding with `// verdict-ignore VRD-A2xx: <reason>` or `-- verdict-ignore VRD-A20x: <reason>` or disable with `--no-auth-checks`; emit CI reports with `--format sarif|markdown`).

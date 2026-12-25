@@ -1,0 +1,35 @@
+// Self-contained full-stack demo: compiles to Hono server, typed client, and SQLite DDL.
+
+model Task {
+  id: Id
+  ownerId: Id
+  title: String
+  status: State<Todo | Done>
+}
+
+state Task.status {
+  Todo -> Done
+}
+
+policy Task.read(actor, row) {
+  actor.isActive && (actor.id == row.ownerId || actor.role == "admin")
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET getTask(actor: AuthUser, id: Id) -> { id: Id, ownerId: Id, title: String, status: Task.status }
+  effects { db.read(Task) }
+  requires { actor.isActive }
+{
+  let task = db.Task.get(id)
+  guard actor.id == task.ownerId || actor.role == "admin" else deny(403)
+  return { id: task.id, ownerId: task.ownerId, title: task.title, status: task.status }
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET listTasks(actor: AuthUser) -> List<{ id: Id, ownerId: Id, title: String, status: Task.status }>
+  effects { db.read(Task) }
+  requires { actor.isActive }
+{
+  let tasks = db.Task.list({ ownerId: actor.id })
+  return project(tasks, ["id", "ownerId", "title", "status"])
+}

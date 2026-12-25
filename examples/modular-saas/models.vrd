@@ -1,0 +1,23 @@
+model Org {
+  id: Id
+  name: String
+}
+
+model Membership {
+  id: Id
+  userId: Id
+  @ref(Org) orgId: Id
+  role: String
+  active: Bool
+}
+
+model Project {
+  id: Id
+  @ref(Org) orgId: Id
+  name: String
+  status: State<Active | Archived>
+}
+
+state Project.status {
+  Active -> Archived
+}

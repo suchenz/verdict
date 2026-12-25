@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check browser purity (no node:* imports)
+        run: node -e "const fs=require('fs'),path=require('path');function walk(d){const out=[];for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())out.push(...walk(p));else if(e.name.endsWith('.ts'))out.push(p);}return out;}const files=[...walk('packages/compiler/src'),'packages/runtime/src/index.ts','packages/runtime/src/postgres.ts','packages/runtime/src/auth.ts'];const re=/(?:from|import|require)\s*\(?\s*[\x27\x22\x60]node:/;const bad=files.filter(f=>re.test(fs.readFileSync(f,'utf8')));if(bad.length){console.error('Disallowed node:* imports in:',bad);process.exit(1);}"
+      - name: Check Verdict skill files are in sync
+        run: node -e "const fs=require('fs');const a=fs.readFileSync('skills/verdict/SKILL.md');const b=fs.readFileSync('.agents/skills/verdict/SKILL.md');if(!a.equals(b)){console.error('skills/verdict/SKILL.md and .agents/skills/verdict/SKILL.md differ');process.exit(1);}"
+      - name: Check version sync and VS Code extension assets
+        run: node scripts/check-release-sync.mjs
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm demo

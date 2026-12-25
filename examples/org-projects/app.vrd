@@ -1,0 +1,51 @@
+// Multi-tenant relational RBAC: actor -> Membership -> Project chain with foreign keys and scoped list queries.
+
+model Org {
+  id: Id
+  name: String
+}
+
+model Membership {
+  id: Id
+  userId: Id
+  @ref(Org) orgId: Id
+  role: String
+  active: Bool
+}
+
+model Project {
+  id: Id
+  @ref(Org) orgId: Id
+  name: String
+  status: State<Active | Archived>
+}
+
+state Project.status {
+  Active -> Archived
+}
+
+policy Project.read(actor, row, membership) {
+  actor.isActive && (actor.role == "admin" || (membership.userId == actor.id && membership.orgId == row.orgId && membership.active))
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET getProject(actor: AuthUser, projectId: Id, membershipId: Id) -> { id: Id, orgId: Id, name: String, status: Project.status }
+  effects { db.read(Project), db.read(Membership) }
+  requires { actor.isActive }
+{
+  let project = db.Project.get(projectId)
+  let membership = db.Membership.get(membershipId)
+  guard actor.role == "admin" || (membership.userId == actor.id && membership.orgId == project.orgId && membership.active) else deny(403)
+  return { id: project.id, orgId: project.orgId, name: project.name, status: project.status }
+}
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET listOrgProjects(actor: AuthUser, membershipId: Id) -> List<{ id: Id, orgId: Id, name: String, status: Project.status }>
+  effects { db.read(Project), db.read(Membership) }
+  requires { actor.isActive }
+{
+  let membership = db.Membership.get(membershipId)
+  guard membership.userId == actor.id && membership.active else deny(403)
+  let projects = db.Project.list({ orgId: membership.orgId })
+  return project(projects, ["id", "orgId", "name", "status"])
+}

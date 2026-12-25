@@ -1,0 +1,46 @@
+{
+  "version": "1.0.0",
+  "rootDir": ".",
+  "specEntry": ".verdict/app.vrd",
+  "schemaSources": [
+    {
+      "path": "db/schema.sql",
+      "kind": "sql",
+      "sha256": "9f8b6b7870612da0fb98ffb44efa661415848482cf6ce53e469f188a87b93593"
+    }
+  ],
+  "endpoints": [
+    {
+      "verdictEndpoint": "createInvoiceCharge",
+      "method": "POST",
+      "route": "/invoices/charge",
+      "sourceFile": "api/billing.py",
+      "sourceSha256": "8a8d675b0f9e367fdc533fb3be1a4ba69bb4c27864a33d91bbdc2804c89aa774",
+      "status": "verified",
+      "sourceLine": 1,
+      "lastVerifiedAt": "2026-12-20T08:15:18.028Z"
+    },
+    {
+      "verdictEndpoint": "getProjectsById",
+      "method": "GET",
+      "route": "/projects/:id",
+      "sourceFile": "src/routes/projects.ts",
+      "sourceSha256": "234a6835f406e979150668745c49218cc9877ee5d828717e1f1da186e368afc7",
+      "status": "verified",
+      "sourceLine": 11,
+      "lastVerifiedAt": "2026-12-20T08:15:18.028Z"
+    },
+    {
+      "verdictEndpoint": "getOrgsByOrgIdProjects",
+      "method": "GET",
+      "route": "/orgs/:orgId/projects",
+      "sourceFile": "src/routes/projects.ts",
+      "sourceSha256": "234a6835f406e979150668745c49218cc9877ee5d828717e1f1da186e368afc7",
+      "status": "verified",
+      "sourceLine": 15,
+      "lastVerifiedAt": "2026-12-20T08:15:18.028Z"
+    }
+  ],
+  "policiesEntry": ".verdict/policies.vrd",
+  "policyLockFile": ".verdict/policies.vrd.lock.json"
+}

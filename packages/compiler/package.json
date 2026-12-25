@@ -1,0 +1,43 @@
+{
+  "name": "@verdict/compiler",
+  "version": "0.8.0",
+  "description": "Verdict language lexer, parser, static checker, builtin QF_LIA + Z3 SMT verifier, spec-lock, and codegen.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "keywords": ["formal-verification", "smt", "z3", "backend", "security", "ai-agents"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suchenz/verdict.git",
+    "directory": "packages/compiler"
+  },
+  "homepage": "https://github.com/suchenz/verdict#readme",
+  "bugs": {
+    "url": "https://github.com/suchenz/verdict/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --no-file-parallelism"
+  },
+  "dependencies": {
+    "z3-solver": "^5.5.0"
+  },
+  "devDependencies": {
+    "@verdict/runtime": "workspace:*"
+  }
+}

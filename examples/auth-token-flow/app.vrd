@@ -1,0 +1,92 @@
+// Single-use password-reset and magic-link token lifecycle.
+// Identity proofing remains in your auth boundary (TCB); Verdict enforces policies,
+// @secret/@pii isolation, expiry guards, and atomic one-time state transitions (409).
+
+model ResetToken {
+  id: Id
+  @index userId: Id
+  @unique @secret tokenHash: String
+  @pii email: String
+  expiresAtEpoch: Int invariant { expiresAtEpoch > 0 }
+  status: State<Issued | Used | Revoked | Expired>
+}
+
+state ResetToken.status {
+  Issued -> Used | Revoked | Expired
+}
+
+policy ResetToken.create(actor, row) {
+  actor.isActive && (actor.role == "auth_service" || actor.id == row.userId)
+}
+
+policy ResetToken.read(actor, row) {
+  actor.isActive && (actor.role == "admin" || actor.id == row.userId)
+}
+
+policy ResetToken.write(actor, row) {
+  actor.isActive && (actor.role == "admin" || actor.id == row.userId)
+}
+
+@human_only
+@idempotent
+@rate_limit(max: 10, per: "1m")
+endpoint POST issueResetToken(
+  actor: AuthUser,
+  userId: Id,
+  tokenHash: String,
+  email: String,
+  expiresAtEpoch: Int
+) -> { id: Id, status: ResetToken.status }
+  effects { db.write(ResetToken), log.write }
+  requires { actor.isActive && expiresAtEpoch > 0 }
+{
+  guard actor.role == "auth_service" || actor.id == userId else deny(403)
+  let maskedEmail = redact(email)
+  log.info("issued reset token", maskedEmail)
+  let token = db.ResetToken.create({
+    userId: userId,
+    tokenHash: tokenHash,
+    email: email,
+    expiresAtEpoch: expiresAtEpoch,
+    status: "Issued"
+  })
+  return { id: token.id, status: token.status }
+}
+
+@human_only
+@rate_limit(max: 10, per: "1m")
+endpoint POST redeemResetToken(
+  actor: AuthUser,
+  tokenHash: String
+) -> { id: Id, status: ResetToken.status }
+  effects { db.read(ResetToken), db.write(ResetToken) }
+  requires { actor.isActive }
+{
+  transaction {
+    let nowEpoch = clock.nowSeconds()
+    let token = db.ResetToken.findFirst({ tokenHash: tokenHash })
+    guard token != null else deny(404)
+    guard actor.role == "admin" || actor.id == token.userId else deny(403)
+    guard token.status == "Issued" else deny(409)
+    guard nowEpoch < token.expiresAtEpoch else deny(410)
+    transition token.status -> Used
+    db.ResetToken.update(token.id, { status: "Used" })
+    return { id: token.id, status: token.status }
+  }
+}
+
+@human_only
+@rate_limit(max: 20, per: "1m")
+endpoint POST revokeResetToken(actor: AuthUser, id: Id) -> { id: Id, status: ResetToken.status }
+  effects { db.read(ResetToken), db.write(ResetToken) }
+  requires { actor.isActive }
+{
+  transaction {
+    let token = db.ResetToken.get(id)
+    guard actor.role == "admin" || actor.id == token.userId else deny(403)
+    guard token.status == "Issued" else deny(409)
+    transition token.status -> Revoked
+    db.ResetToken.update(token.id, { status: "Revoked" })
+    return { id: token.id, status: token.status }
+  }
+}

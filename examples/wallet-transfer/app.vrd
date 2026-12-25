@@ -1,0 +1,35 @@
+// Wallet transfers: numeric invariants, conservation law, and bounded agent access.
+
+model Account {
+  id: Id
+  ownerId: Id
+  balance: Int invariant { balance >= 0 }
+  @secret signingKey: String
+}
+
+policy Account.debit(actor, row) {
+  actor.isActive && actor.id == row.ownerId
+}
+
+@idempotent
+@agent_allowed(maxAmount: 500)
+@rate_limit(max: 20, per: "1m")
+endpoint POST transfer(actor: AuthUser, fromId: Id, toId: Id, amount: Int) -> { ok: Bool }
+  effects { db.read(Account), db.write(Account) }
+  requires { actor.isActive && amount > 0 && fromId != toId }
+  ensures { fromAfter + toAfter == fromBefore + toBefore && fromAfter >= 0 }
+{
+  transaction {
+    let from = db.Account.get(fromId)
+    let to = db.Account.get(toId)
+    guard actor.id == from.ownerId else deny(403)
+    guard from.balance >= amount else deny(409)
+    let fromBefore = from.balance
+    let toBefore = to.balance
+    let fromAfter = fromBefore - amount
+    let toAfter = toBefore + amount
+    db.Account.update(fromId, { balance: fromAfter })
+    db.Account.update(toId, { balance: toAfter })
+    return { ok: true }
+  }
+}
