@@ -137,4 +137,4 @@ For GitHub Actions CI, copy [docs/ci/verdict-audit.yml](./ci/verdict-audit.yml) 
 
 ## Playground hosting
 
-`packages/playground/index.html` no longer loads `z3-built.js` eagerly. Z3 WASM loads lazily only when selected or required on an `unknown` fallback. `public/_headers` and `vercel.json` provide the required COOP/COEP headers for Z3 WASM.
+Default builds (`pnpm --filter @verdict/playground build`) target static hosts with a 25 MiB per-file limit (such as Cloudflare Pages) using the builtin `QF_LIA` solver without bundling `z3-built.wasm`. Set `VITE_ENABLE_Z3=1` when building for hosts that allow larger WASM assets (for example Vercel) or local development with Z3 WASM. `packages/playground/index.html` no longer loads `z3-built.js` eagerly. Z3 WASM loads lazily only when enabled and selected or required on an `unknown` fallback. `public/_headers` and `vercel.json` provide the required COOP/COEP headers for Z3 WASM.

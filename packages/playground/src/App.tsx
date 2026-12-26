@@ -59,6 +59,8 @@ function formatSolverEngine(engine: SolverEngine): string {
   return engine === "builtin" ? "Builtin QF_LIA" : "Z3 WASM";
 }
 
+const Z3_ENABLED = import.meta.env.VITE_ENABLE_Z3 === "1";
+
 let z3Configured = false;
 let z3ScriptPromise: Promise<void> | undefined;
 
@@ -128,7 +130,7 @@ const DEFAULT_PRESET: Preset = PRESETS[0] ?? {
 
 export function App() {
   const [presetId, setPresetId] = useState<string>(DEFAULT_PRESET.id);
-  const [solver, setSolver] = useState<SolverMode>("auto");
+  const [solver, setSolver] = useState<SolverMode>(Z3_ENABLED ? "auto" : "builtin");
   const [code, setCode] = useState<string>(DEFAULT_PRESET.code);
   const [activeTab, setActiveTab] = useState<OutputTab>("diagnostics");
   const [checking, setChecking] = useState<boolean>(true);
@@ -170,7 +172,10 @@ export function App() {
       lockOverride: SpecLockFile | null,
       nextSolver: SolverMode,
     ) => {
-      ensureZ3Configured();
+      const effectiveSolver: SolverMode = Z3_ENABLED ? nextSolver : "builtin";
+      if (Z3_ENABLED) {
+        ensureZ3Configured();
+      }
       const runId = runIdRef.current + 1;
       runIdRef.current = runId;
       setChecking(true);
@@ -179,7 +184,7 @@ export function App() {
       const startedAt = performance.now();
       try {
         const result = await compileAndCheck(source, fileName, {
-          solver: nextSolver,
+          solver: effectiveSolver,
           cache: cacheRef.current,
           ...(lockOverride !== null ? { lock: lockOverride } : {}),
         });
@@ -264,6 +269,9 @@ export function App() {
   };
 
   const handleSolverChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    if (!Z3_ENABLED) {
+      return;
+    }
     const value = event.target.value;
     if (value !== "auto" && value !== "builtin" && value !== "z3") {
       return;
@@ -457,7 +465,9 @@ export function App() {
         <div className="brand">
           <span className="brand-mark">Verdict Playground</span>
           <span className="brand-sub">
-            Browser compiler, builtin QF_LIA, and Z3 WASM verifier
+            {Z3_ENABLED
+              ? "Browser compiler, builtin QF_LIA, and Z3 WASM verifier"
+              : "Browser compiler and builtin QF_LIA verifier"}
           </span>
         </div>
 
@@ -481,19 +491,33 @@ export function App() {
           </div>
 
           <div className="preset-group">
-            <label htmlFor="solver-select" className="control-label">
-              Solver
-            </label>
-            <select
-              id="solver-select"
-              className="preset-select solver-select"
-              value={solver}
-              onChange={handleSolverChange}
-            >
-              <option value="auto">Auto</option>
-              <option value="builtin">Builtin QF_LIA</option>
-              <option value="z3">Z3 WASM</option>
-            </select>
+            {Z3_ENABLED ? (
+              <>
+                <label htmlFor="solver-select" className="control-label">
+                  Solver
+                </label>
+                <select
+                  id="solver-select"
+                  className="preset-select solver-select"
+                  value={solver}
+                  onChange={handleSolverChange}
+                >
+                  <option value="auto">Auto</option>
+                  <option value="builtin">Builtin QF_LIA</option>
+                  <option value="z3">Z3 WASM</option>
+                </select>
+              </>
+            ) : (
+              <>
+                <span className="control-label">Solver</span>
+                <span
+                  className="solver-badge"
+                  title="Full Z3 WASM fallback is available in the local CLI (verdict check --solver z3)"
+                >
+                  Builtin QF_LIA
+                </span>
+              </>
+            )}
           </div>
 
           {canLoadFixed && (
@@ -551,7 +575,9 @@ export function App() {
       <div className="preset-bar">
         <p className="preset-summary">
           {isLoadedFixed
-            ? "Fixed version loaded. All static checks and Z3 SMT proofs pass."
+            ? Z3_ENABLED
+              ? "Fixed version loaded. All static checks and Z3 SMT proofs pass."
+              : "Fixed version loaded. All static checks and builtin QF_LIA proofs pass."
             : activePreset.summary}
         </p>
         <div className="runtime-meta">
@@ -694,8 +720,9 @@ export function App() {
                         Checking {activePreset.id}.vrd...
                       </div>
                       <div className="status-banner-detail">
-                        Running parser, static taint/effect checks, and Z3 WASM
-                        verification locally in your browser.
+                        {Z3_ENABLED
+                          ? "Running parser, static taint/effect checks, and Z3 WASM verification locally in your browser."
+                          : "Running parser, static taint/effect checks, and builtin QF_LIA verification locally in your browser."}
                       </div>
                     </div>
                   </div>
@@ -832,7 +859,9 @@ export function App() {
                             {counterexampleEntries.length > 0 && (
                               <div className="counterexample-section">
                                 <div className="counterexample-label">
-                                  Z3 Counterexample
+                                  {checkState?.solverUsed === "z3"
+                                    ? "Z3 Counterexample"
+                                    : "Counterexample"}
                                 </div>
                                 <table className="counterexample-table">
                                   <thead>

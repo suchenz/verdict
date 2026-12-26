@@ -1,0 +1,42 @@
+name: Scan & build feedback
+description: Share anonymized feedback from auditing an existing project or building a new backend with Verdict.
+title: "[Feedback]: "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve Verdict. Please do **not** include private source code, secrets, API keys, project/domain names, table or column names, or personal data. If you found a live vulnerability or soundness bypass, report it privately via [GitHub Security Advisories](https://github.com/suchenz/verdict/security/advisories/new).
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How did you use Verdict?
+      options:
+        - Existing project audit (verdict audit)
+        - New backend build (verdict check / build)
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: stack
+    attributes:
+      label: Generic stack and versions
+      description: Framework, ORM/database, Verdict version, and Node.js version.
+      placeholder: "Next.js App Router, Supabase, Verdict 0.8.0, Node.js 22"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Anonymized feedback report
+      description: Paste the sanitized report (diagnostic code counts, real catches, suspected false positives, missed bugs, and setup friction).
+      render: markdown
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: Privacy check
+      options:
+        - label: I reviewed this report and confirmed it contains no private source code, secrets, project names, or personal data.
+          required: true
