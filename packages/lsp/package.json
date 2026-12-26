@@ -1,6 +1,6 @@
 {
   "name": "@verdict-lang/lsp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Stdio Language Server Protocol server for Verdict (.vrd) backend specifications with no external LSP-framework dependencies.",
   "license": "Apache-2.0",
   "type": "module",

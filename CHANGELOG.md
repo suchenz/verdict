@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
+### Added
+- Risk levels (`critical` / `high` / `medium` / `low` / `info`), `subcode` classification, `Risk summary`, Markdown `Risk` column, SARIF `security-severity`, and `--no-pending` (`hidePending`) triage filtering in `@verdict-lang/audit`, CLI, and MCP.
+- 7 new static security checks: serverless in-memory `Map`/`Set` rate limiters (`VRD-A204`), spoofable `Origin`/`Referer` auth and query-string secret tokens (`VRD-A206`), sync URL validation beside DNS SSRF helper and `NaN`-bypassable numeric guards (`VRD-A210`), state-changing `GET` routes (`VRD-A212`), and PII/secret writes to server logs (`VRD-A214`, plus `verdict_explain` and `verdict-ignore` support).
+- Cross-file helper tracking (`ProjectHelperIndex`) for shared auth/rate-limit/sanitizer utilities, multi-action Supabase Edge Function branch discovery (`inferredActions`), PostgREST exposed RPC discovery (`--discover-rpcs`, `discoverExposedPostgrestRpcs`), and file-level glob support in `--exclude` / `audit.manifest.json`.
+- Policy-only lockfile `scope: "policy"` metadata in `spec-lock` for clear `VRD-E701` guidance, targeted `VRD-E010` parser hint for `@untrusted`/`@pii`/`@secret` on endpoint parameters, `verdict audit --help`, and automatic entry-file inference when MCP `verdict_check` receives `files` without `file`.
+
+### Fixed
+- SQL migration analysis in `@verdict-lang/audit`: PostgreSQL type-alias normalization (`TIMESTAMPTZ` / `timestamp with time zone`, `FLOAT8`, `DECIMAL`, `TEXT ARRAY`, etc.), static `DO $$ FOREACH ... EXECUTE format(...) $$` expansion for grants/revokes/alters/policies, table-level `REVOKE ALL` suppression for `VRD-A208`, and cross-file out-of-order `ALTER FUNCTION`/`REVOKE` reconciliation for same-day migration prefixes.
+- Reduced false positives on `VRD-A212` (safe `Date.toISOString()`/`.getTime()`, numeric/calendar bounds, local sanitizer bindings while rejecting HTML-only sanitizers), `VRD-A105` (method-agnostic Supabase Edge Functions and clearer `"Route HTTP method mismatch"` messaging), `VRD-A208` (INSERT-only telemetry policies downgraded to `low`), and `VRD-A209` (triggers/RPCs/column grants separated by risk and `subcode`).
+- `verdict audit sync --discover` now appends newly discovered SQL migrations to `schemaSources`, `--mark-declared` tracks `verificationSource: "declared"` separately from manually verified routes, and `runAuditCheck` shares a single `ProjectScanSnapshot` to cut redundant file scans.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

@@ -1193,6 +1193,21 @@ class Parser {
     }
 
     while (!this.check(")") && !this.isAtEnd()) {
+      if (this.check("@")) {
+        const paramAnns = this.parseAnnotations();
+        if (paramAnns.length > 0) {
+          const names = paramAnns.map((a) => `@${a.name}`).join(", ");
+          this.report(
+            "VRD-E010",
+            `Annotations (${names}) are not supported on endpoint, policy, or pred parameters.`,
+            paramAnns[0]!.span,
+            "Place @untrusted, @pii, or @secret on model fields (or use @allow_pii / @allow_untrusted on extern fn parameters), and call sanitize(...) inside the endpoint body.",
+          );
+        }
+        if (this.check(")") || this.isAtEnd()) {
+          break;
+        }
+      }
       const nameTok = this.expect(
         "ident",
         "VRD-E010",

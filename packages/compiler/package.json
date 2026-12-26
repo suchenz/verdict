@@ -1,6 +1,6 @@
 {
   "name": "@verdict-lang/compiler",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Verdict language lexer, parser, static checker, builtin QF_LIA + Z3 SMT verifier, spec-lock, and codegen.",
   "license": "Apache-2.0",
   "type": "module",

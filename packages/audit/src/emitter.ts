@@ -460,6 +460,11 @@ export function emitVerdictSpec(
           `// Tables referenced: ${ep.inferredTables.map(sanitizeCommentLine).join(", ")}`,
         );
       }
+      if (ep.inferredActions !== undefined && ep.inferredActions.length > 0) {
+        appSections.push(
+          `// Multiplexed actions detected: ${ep.inferredActions.map(sanitizeCommentLine).join(", ")} (verify auth and rate limits per action)`,
+        );
+      }
       const filteredEffects = (ep.inferredEffects ?? []).filter((eff) => {
         if (!eff.startsWith("extern.")) return true;
         const extName = eff.slice("extern.".length);

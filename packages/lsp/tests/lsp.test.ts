@@ -170,7 +170,7 @@ describe("Verdict LSP server", () => {
         capabilities: Record<string, unknown>;
         serverInfo: { name: string; version: string };
       }>("initialize", { capabilities: {} });
-      expect(init.serverInfo).toEqual({ name: "verdict-lsp", version: "0.8.0" });
+      expect(init.serverInfo).toEqual({ name: "verdict-lsp", version: "0.8.1" });
       expect(init.capabilities.textDocumentSync).toBe(1);
       expect(init.capabilities.hoverProvider).toBe(true);
       expect(init.capabilities.completionProvider).toEqual({ triggerCharacters: ["@", "."] });

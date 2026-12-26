@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   discoverRoutesInSource,
+  emitVerdictSpec,
   importDrizzleSchema,
   importEmbeddedSqlDdl,
   importOpenApiSpec,
@@ -709,6 +710,14 @@ export const listCustomers = async () => {
         "supabase/functions/create-checkout/index.ts",
       );
       expect(checkoutEp[0]?.method).toBe("POST");
+
+      const usageFn = `Deno.serve(async () => Response.json({ quota: 100 }));`;
+      const usageEp = discoverRoutesInSource(
+        usageFn,
+        "supabase/functions/get-usage-quota/index.ts",
+      );
+      expect(usageEp[0]?.method).toBe("POST");
+      expect(usageEp[0]?.methodAgnostic).toBe(true);
     });
 
     it("extracts embedded SQLite/SQL DDL from Python and Node strings while ignoring prose", () => {
@@ -1051,6 +1060,35 @@ model Doc {
         "stripeCreateCharge",
         "stripeCreateRefund",
       ]);
+    });
+
+    it("detects multiplexed actions on Edge Functions and emits a review comment", () => {
+      const eps = discoverRoutesInSource(
+        `Deno.serve(async (req) => {
+  const { action } = await req.json();
+  switch (action) {
+    case "create_checkout":
+      return Response.json({ ok: true });
+    case "refund":
+      return Response.json({ ok: true });
+    default:
+      return new Response("bad", { status: 400 });
+  }
+});`,
+        "supabase/functions/billing/index.ts",
+      );
+      expect(eps).toHaveLength(1);
+      expect(eps[0]?.inferredActions).toEqual(["create_checkout", "refund"]);
+
+      const emitted = emitVerdictSpec({
+        models: [],
+        rlsHints: [],
+        endpoints: eps,
+        warnings: [],
+      });
+      expect(emitted.appVrd).toContain(
+        "// Multiplexed actions detected: create_checkout, refund (verify auth and rate limits per action)",
+      );
     });
   });
 });

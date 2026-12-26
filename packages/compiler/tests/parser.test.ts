@@ -294,4 +294,24 @@ describe("parser errors and formatting", () => {
     expect(decl?.span.startLine).toBe(1);
     expect(decl?.span.startCol).toBe(1);
   });
+
+  it("emits a targeted VRD-E010 hint for @untrusted on endpoint parameters without cascading errors", () => {
+    const source = `
+endpoint POST search(actor: AuthUser, @untrusted q: String) -> { ok: Bool }
+  effects { }
+{
+  return { ok: true }
+}
+`;
+    const { diagnostics } = parse(source, "search.vrd");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.code).toBe("VRD-E010");
+    expect(diagnostics[0]?.message).toContain("@untrusted");
+    expect(diagnostics[0]?.fixHint).toContain("model fields");
+
+    const externSource = `
+extern fn callAi(@allow_untrusted prompt: String, @allow_pii email: String) -> { text: String }
+`;
+    expect(parse(externSource, "extern.vrd").diagnostics).toEqual([]);
+  });
 });

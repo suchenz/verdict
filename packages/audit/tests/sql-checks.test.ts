@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  discoverExposedPostgrestRpcs,
   findOpenRlsPolicyFindings,
   findSqlSecurityFindings,
   importSqlDdl,
@@ -392,12 +393,36 @@ REVOKE EXECUTE ON FUNCTION public.regranted_fn() FROM PUBLIC;
     `;
     const irDynamic = importSqlDdl(sqlDynamic, "dynamic_rls.sql");
     const dynamicFindings = findOpenRlsPolicyFindings(irDynamic.rlsHints);
-    expect(dynamicFindings).toHaveLength(1);
-    expect(dynamicFindings[0]?.code).toBe("VRD-A208");
-    expect(dynamicFindings[0]?.message).toContain("'public.%1$I'");
-    expect(dynamicFindings[0]?.message).toContain("[TO authenticated]");
-    expect(dynamicFindings[0]?.message).not.toContain("'public'");
-    expect(dynamicFindings[0]?.message).not.toContain("[TO PUBLIC]");
+    expect(dynamicFindings).toHaveLength(2);
+    expect(dynamicFindings.every((f) => f.code === "VRD-A208" && f.risk === "high")).toBe(true);
+    expect(dynamicFindings.map((f) => f.message).some((m) => m.includes("'notes'"))).toBe(true);
+    expect(dynamicFindings.map((f) => f.message).some((m) => m.includes("'tasks'"))).toBe(true);
+    expect(dynamicFindings.every((f) => f.message.includes("[TO authenticated]"))).toBe(true);
+
+    const dropOneStatic = importSqlDdl(
+      `DROP POLICY "Authenticated can manage notes" ON public.notes;\n`,
+      "drop_notes.sql",
+    );
+    const afterPartialDrop = findOpenRlsPolicyFindings(
+      mergeAuditIRs([irDynamic, dropOneStatic]).rlsHints,
+    );
+    expect(afterPartialDrop).toHaveLength(1);
+    expect(afterPartialDrop[0]?.message).toContain("'tasks'");
+
+    const sqlTrulyDynamic = `
+      DO $$
+      BEGIN
+        EXECUTE format('CREATE POLICY "Authenticated can manage %1$s" ON public.%1$I FOR ALL TO authenticated USING (true);', dyn_tbl);
+      END $$;
+    `;
+    const irTrulyDynamic = importSqlDdl(sqlTrulyDynamic, "truly_dynamic.sql");
+    const trulyDynamicFindings = findOpenRlsPolicyFindings(irTrulyDynamic.rlsHints);
+    expect(trulyDynamicFindings).toHaveLength(1);
+    expect(trulyDynamicFindings[0]?.code).toBe("VRD-A208");
+    expect(trulyDynamicFindings[0]?.message).toContain("'public.%1$I'");
+    expect(trulyDynamicFindings[0]?.message).toContain("[TO authenticated]");
+    expect(trulyDynamicFindings[0]?.message).not.toContain("'public'");
+    expect(trulyDynamicFindings[0]?.message).not.toContain("[TO PUBLIC]");
 
     const sqlTrigger = `
       CREATE OR REPLACE FUNCTION public.audit_row_trigger()
@@ -498,5 +523,243 @@ END $$;
     ]);
     const mergedDyn = mergeAuditIRs([dynCreate, dynDrop]);
     expect(findOpenRlsPolicyFindings(mergedDyn.rlsHints)).toEqual([]);
+  });
+
+  it("normalizes PostgreSQL type aliases (TIMESTAMPTZ, float8, timestamp without time zone, numeric, text[]) across REVOKE and DROP FUNCTION", () => {
+    const m1 = importSqlDdl(
+      `CREATE FUNCTION public.sync_slot(p_at timestamp with time zone, p_amt decimal(10,2), p_tags text[])
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+CREATE FUNCTION public.old_calc(p_x double precision, p_ts timestamp without time zone)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 1; END; $$;
+`,
+      "migrations/001_alias.sql",
+    );
+    const m2 = importSqlDdl(
+      `REVOKE EXECUTE ON FUNCTION public.sync_slot(TIMESTAMPTZ, NUMERIC, TEXT ARRAY) FROM PUBLIC;
+DROP FUNCTION public.old_calc(float8, timestamp);
+`,
+      "migrations/002_revoke_drop.sql",
+    );
+    const findings = findSqlSecurityFindings(mergeAuditIRs([m1, m2]));
+    expect(findings).toEqual([]);
+  });
+
+  it("expands static DO $$ FOREACH ... EXECUTE format(...) REVOKE blocks while leaving dynamic or unlisted functions flagged", () => {
+    const sql = `
+      CREATE FUNCTION public.fn_a(p_id uuid)
+      RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+      CREATE FUNCTION public.fn_b()
+      RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+      CREATE FUNCTION public.fn_unlisted()
+      RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+      CREATE FUNCTION public.fn_dyn()
+      RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+
+      DO $$
+      DECLARE
+        fn_sigs text[] := ARRAY['public.fn_a(uuid)', 'public.fn_b()'];
+        fn_sig text;
+      BEGIN
+        FOREACH fn_sig IN ARRAY fn_sigs LOOP
+          EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', fn_sig);
+        END LOOP;
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', get_dynamic_fn_name());
+      END $$;
+    `;
+    const ir = importSqlDdl(sql, "migrations/001_do_revoke.sql");
+    const findings = findSqlSecurityFindings(ir);
+    const flaggedNames = findings.map((f) => f.message);
+    expect(flaggedNames.some((m) => m.includes("fn_a"))).toBe(false);
+    expect(flaggedNames.some((m) => m.includes("fn_b"))).toBe(false);
+    expect(flaggedNames.some((m) => m.includes("fn_unlisted"))).toBe(true);
+    expect(flaggedNames.some((m) => m.includes("fn_dyn"))).toBe(true);
+
+    const inlineForeachSql = `
+      CREATE FUNCTION public.inline_revoked(p_id uuid)
+      RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+      DO $$
+      DECLARE
+        sig text;
+      BEGIN
+        FOREACH sig IN ARRAY ARRAY['public.inline_revoked(uuid)']::text[] LOOP
+          EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', sig);
+        END LOOP;
+      END $$;
+    `;
+    expect(findSqlSecurityFindings(importSqlDdl(inlineForeachSql, "migrations/002_inline.sql"))).toEqual([]);
+  });
+
+  it("suppresses VRD-A208 only when table-level privileges are revoked from all effective non-privileged roles and not re-granted", () => {
+    const dir = makeTempDir();
+    mkdirSync(path.join(dir, "migrations"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "migrations", "001_init.sql"),
+      `CREATE TABLE public.internal_notes (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  body text NOT NULL
+);
+CREATE TABLE public.partial_revoke (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL
+);
+CREATE TABLE public.regranted_notes (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL
+);
+CREATE POLICY "notes_open" ON public.internal_notes FOR SELECT USING (true);
+CREATE POLICY "partial_open" ON public.partial_revoke FOR SELECT USING (true);
+CREATE POLICY "regranted_open" ON public.regranted_notes FOR SELECT USING (true);
+`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dir, "migrations", "002_revoke.sql"),
+      `REVOKE ALL ON TABLE public.internal_notes FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.partial_revoke FROM PUBLIC;
+REVOKE ALL ON TABLE public.regranted_notes FROM PUBLIC, anon, authenticated;
+`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dir, "migrations", "003_regrant.sql"),
+      `GRANT SELECT ON TABLE public.regranted_notes TO authenticated;
+`,
+      "utf8",
+    );
+
+    const a208 = scanAuthFlowInDir(dir).filter((f) => f.code === "VRD-A208");
+    const msgs = a208.map((f) => f.message);
+    expect(msgs.some((m) => m.includes("internal_notes"))).toBe(false);
+    expect(msgs.some((m) => m.includes("partial_revoke"))).toBe(true);
+    expect(msgs.some((m) => m.includes("regranted_notes"))).toBe(true);
+  });
+
+  it("discovers exposed public non-trigger PostgREST RPCs and excludes triggers, dropped, non-public, and fully revoked functions", () => {
+    const ir = mergeAuditIRs([
+      importSqlDdl(
+        `CREATE FUNCTION public.open_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+CREATE FUNCTION public.auth_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+CREATE FUNCTION public.private_rpc()
+RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+CREATE FUNCTION public.row_trig()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+CREATE FUNCTION internal.hidden_rpc()
+RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+CREATE FUNCTION public.dropped_rpc()
+RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+`,
+        "migrations/001.sql",
+      ),
+      importSqlDdl(
+        `REVOKE EXECUTE ON FUNCTION public.auth_rpc(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.auth_rpc(uuid) TO authenticated;
+REVOKE EXECUTE ON FUNCTION public.private_rpc() FROM PUBLIC, anon, authenticated;
+DROP FUNCTION public.dropped_rpc();
+`,
+        "migrations/002.sql",
+      ),
+    ]);
+    const rpcs = discoverExposedPostgrestRpcs(ir);
+    expect(rpcs.map((r) => r.route).sort()).toEqual(["/rpc/auth_rpc", "/rpc/open_rpc"]);
+    expect(rpcs.every((r) => r.method === "POST")).toBe(true);
+  });
+
+  it("assigns risk and subcode tiers to VRD-A208 (INSERT-only low vs FOR ALL/SELECT high) and VRD-A209", () => {
+    const ir = importSqlDdl(
+      `CREATE TABLE public.error_logs (id uuid PRIMARY KEY, body text NOT NULL);
+CREATE TABLE public.tenant_items (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, secret_token text NOT NULL);
+CREATE POLICY "anon_insert_logs" ON public.error_logs FOR INSERT TO anon WITH CHECK (true);
+CREATE POLICY "open_tenant_all" ON public.tenant_items FOR ALL TO authenticated USING (true);
+GRANT SELECT ON TABLE public.tenant_items TO authenticated;
+CREATE FUNCTION public.my_trig() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN RETURN NEW; END; $$;
+CREATE FUNCTION public.my_rpc() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 1; END; $$;
+`,
+      "migrations/001_risks.sql",
+    );
+    const a208 = findOpenRlsPolicyFindings(ir.rlsHints, ir.models);
+    expect(a208.find((f) => f.message.includes("anon_insert_logs"))).toMatchObject({
+      code: "VRD-A208",
+      risk: "low",
+      subcode: "open_rls_insert_only",
+    });
+    expect(a208.find((f) => f.message.includes("open_tenant_all"))).toMatchObject({
+      code: "VRD-A208",
+      risk: "high",
+      subcode: "open_rls_read_or_mutate",
+    });
+
+    const a209 = findSqlSecurityFindings(ir);
+    expect(a209.find((f) => f.subcode === "secret_column_grant")?.risk).toBe("high");
+    expect(a209.find((f) => f.subcode === "definer_rpc_public")?.risk).toBe("high");
+    expect(a209.find((f) => f.subcode === "definer_trigger_public")?.risk).toBe("low");
+    expect(a209.find((f) => f.subcode === "definer_search_path")?.risk).toBe("medium");
+  });
+
+  it("reconciles cross-file out-of-order ALTER FUNCTION / REVOKE without leaking onto later CREATE OR REPLACE or DROP+CREATE", () => {
+    const sameDayFixed = mergeAuditIRs([
+      importSqlDdl(
+        `ALTER FUNCTION public.same_day_rpc(uuid) SET search_path = pg_catalog, public;
+REVOKE EXECUTE ON FUNCTION public.same_day_rpc(uuid) FROM PUBLIC;
+`,
+        "migrations/20250301_add_search_path.sql",
+      ),
+      importSqlDdl(
+        `CREATE FUNCTION public.same_day_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 1; END; $$;
+`,
+        "migrations/20250301_create_rpc.sql",
+      ),
+    ]);
+    expect(findSqlSecurityFindings(sameDayFixed)).toEqual([]);
+
+    const consumedNoLeak = mergeAuditIRs([
+      importSqlDdl(
+        `ALTER FUNCTION public.replaced_rpc(uuid) SET search_path = pg_catalog, public;
+REVOKE EXECUTE ON FUNCTION public.replaced_rpc(uuid) FROM PUBLIC;
+`,
+        "migrations/20250301_add_search_path.sql",
+      ),
+      importSqlDdl(
+        `CREATE FUNCTION public.replaced_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 1; END; $$;
+`,
+        "migrations/20250301_create_rpc.sql",
+      ),
+      importSqlDdl(
+        `CREATE OR REPLACE FUNCTION public.replaced_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 2; END; $$;
+`,
+        "migrations/20250302_replace.sql",
+      ),
+    ]);
+    const replaceFindings = findSqlSecurityFindings(consumedNoLeak);
+    expect(replaceFindings).toHaveLength(1);
+    expect(replaceFindings[0]?.subcode).toBe("definer_search_path");
+
+    const dropRecreate = mergeAuditIRs([
+      importSqlDdl(
+        `CREATE FUNCTION public.recreated_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+REVOKE EXECUTE ON FUNCTION public.recreated_rpc(uuid) FROM PUBLIC;
+`,
+        "migrations/20250301_init.sql",
+      ),
+      importSqlDdl(
+        `DROP FUNCTION public.recreated_rpc(uuid);`,
+        "migrations/20250302_drop.sql",
+      ),
+      importSqlDdl(
+        `CREATE FUNCTION public.recreated_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN PERFORM 2; END; $$;
+`,
+        "migrations/20250303_recreate.sql",
+      ),
+    ]);
+    const recreateFindings = findSqlSecurityFindings(dropRecreate);
+    expect(recreateFindings.some((f) => f.subcode === "definer_rpc_public")).toBe(true);
+    expect(recreateFindings.some((f) => f.subcode === "definer_search_path")).toBe(true);
   });
 });

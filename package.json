@@ -1,6 +1,6 @@
 {
   "name": "verdict-monorepo",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Compile-time formally verified web backend language defending against classic web vulnerabilities and agentic AI attacks.",
   "license": "Apache-2.0",

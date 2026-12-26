@@ -20,13 +20,17 @@ import {
   type SpecLockFile,
 } from "@verdict-lang/compiler";
 import {
+  buildProjectHelperIndex,
   findOpenRlsPolicyFindings,
   isAuthFlowDiagnosticSuppressed,
   parseAuthFlowIgnores,
   scanSourceForAuthFlowFindings,
   scanSupabaseConfigAuthFindings,
 } from "./auth-checks.js";
-import { findSqlSecurityFindings } from "./sql-checks.js";
+import {
+  discoverExposedPostgrestRpcs,
+  findSqlSecurityFindings,
+} from "./sql-checks.js";
 import { emitVerdictSpec } from "./emitter.js";
 import { importDrizzleSchema } from "./importers/drizzle.js";
 import { importOpenApiSpec } from "./importers/openapi.js";
@@ -207,12 +211,39 @@ function parseSimpleGitignoreEntries(rootDir: string): string[] {
   return entries;
 }
 
-function buildExcludeMatchers(rootDir: string, extraExcludes?: string[]): {
+function globToRegExp(pattern: string): RegExp | undefined {
+  const normalized = pattern
+    .replaceAll("\\", "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .replace(/\*{3,}/g, "**");
+  if (normalized.length === 0 || normalized.length > 256) {
+    return undefined;
+  }
+  const escaped = normalized
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\0GLOBSTAR_SLASH\0")
+    .replace(/\*\*/g, "\0GLOBSTAR\0")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\0GLOBSTAR_SLASH\0/g, "(?:.+/)?")
+    .replace(/\0GLOBSTAR\0/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+interface ExcludeMatchers {
   names: Set<string>;
   prefixes: string[];
-} {
+  pathGlobs: RegExp[];
+  nameGlobs: RegExp[];
+}
+
+function buildExcludeMatchers(rootDir: string, extraExcludes?: string[]): ExcludeMatchers {
   const names = new Set<string>(IGNORED_DIRS);
   const prefixes: string[] = [];
+  const pathGlobs: RegExp[] = [];
+  const nameGlobs: RegExp[] = [];
   const combined = [
     ...parseSimpleGitignoreEntries(rootDir),
     ...(extraExcludes ?? []),
@@ -220,24 +251,38 @@ function buildExcludeMatchers(rootDir: string, extraExcludes?: string[]): {
   for (const raw of combined) {
     const cleaned = raw.trim().replace(/^\/+/, "").replace(/\/+$/, "").replaceAll("\\", "/");
     if (cleaned.length === 0) continue;
-    if (cleaned.includes("/")) {
+    if (/[*?]/.test(cleaned)) {
+      const rx = globToRegExp(cleaned);
+      if (rx === undefined) continue;
+      if (cleaned.includes("/")) {
+        pathGlobs.push(rx);
+      } else {
+        nameGlobs.push(rx);
+      }
+    } else if (cleaned.includes("/")) {
       prefixes.push(cleaned.toLowerCase());
     } else {
       names.add(cleaned);
     }
   }
-  return { names, prefixes };
+  return { names, prefixes, pathGlobs, nameGlobs };
 }
 
 function isExcludedRelPath(
   relPosix: string,
   entryName: string,
-  matchers: { names: Set<string>; prefixes: string[] },
+  matchers: ExcludeMatchers,
 ): boolean {
   if (matchers.names.has(entryName)) return true;
+  for (const rx of matchers.nameGlobs) {
+    if (rx.test(entryName)) return true;
+  }
   const lower = relPosix.toLowerCase();
   for (const prefix of matchers.prefixes) {
     if (lower === prefix || lower.startsWith(`${prefix}/`)) return true;
+  }
+  for (const rx of matchers.pathGlobs) {
+    if (rx.test(relPosix)) return true;
   }
   return false;
 }
@@ -306,23 +351,62 @@ function safeReadText(filePath: string): string | undefined {
   }
 }
 
+interface ProjectScanSnapshot {
+  files: string[];
+  truncated: boolean;
+  readText: (absFile: string) => string | undefined;
+  getRoutes: (absFile: string, rel: string, text: string) => ImportedEndpoint[];
+}
+
+function createProjectScanSnapshot(
+  canonicalRoot: string,
+  extraExcludes?: string[],
+): ProjectScanSnapshot {
+  const { files, truncated } = walkProjectFiles(canonicalRoot, extraExcludes);
+  const textCache = new Map<string, string | undefined>();
+  const routesCache = new Map<string, ImportedEndpoint[]>();
+
+  return {
+    files,
+    truncated,
+    readText(absFile: string): string | undefined {
+      if (textCache.has(absFile)) {
+        return textCache.get(absFile);
+      }
+      const text = safeReadText(absFile);
+      textCache.set(absFile, text);
+      return text;
+    },
+    getRoutes(absFile: string, rel: string, text: string): ImportedEndpoint[] {
+      const cached = routesCache.get(absFile);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const found = discoverRoutesInSource(text, rel);
+      routesCache.set(absFile, found);
+      return found;
+    },
+  };
+}
+
 function discoverRoutesInDirInternal(
   rootDir: string,
   extraExcludes?: string[],
+  snapshot?: ProjectScanSnapshot,
 ): { endpoints: ImportedEndpoint[]; truncated: boolean } {
   const canonicalRoot = realpathSync(path.resolve(rootDir));
-  const { files, truncated } = walkProjectFiles(canonicalRoot, extraExcludes);
+  const scan = snapshot ?? createProjectScanSnapshot(canonicalRoot, extraExcludes);
   const endpoints: ImportedEndpoint[] = [];
   const seen = new Set<string>();
   const usedNames = new Set<string>();
 
-  for (const absFile of files) {
+  for (const absFile of scan.files) {
     const ext = path.extname(absFile).toLowerCase();
     if (!ROUTE_SOURCE_EXTS.has(ext)) continue;
-    const text = safeReadText(absFile);
+    const text = scan.readText(absFile);
     if (text === undefined) continue;
     const rel = toPosixRelative(canonicalRoot, absFile);
-    const found = discoverRoutesInSource(text, rel);
+    const found = scan.getRoutes(absFile, rel, text);
     for (const ep of found) {
       const key = `${ep.method}|${ep.route}|${ep.sourceFile ?? ""}`;
       if (seen.has(key)) continue;
@@ -339,7 +423,7 @@ function discoverRoutesInDirInternal(
     }
   }
 
-  return { endpoints, truncated };
+  return { endpoints, truncated: scan.truncated };
 }
 
 export function discoverRoutesInDir(
@@ -398,21 +482,135 @@ const EMBEDDED_SQL_LIB_RE = /\b(?:sqlite3|node:sqlite|better-sqlite3|DatabaseSyn
 
 const SAFE_SUPABASE_FN_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
+function discoverExposedRpcsInDir(
+  canonicalRoot: string,
+  extraExcludes?: string[],
+  snapshot?: ProjectScanSnapshot,
+): { endpoints: ImportedEndpoint[]; truncated: boolean } {
+  const scan = snapshot ?? createProjectScanSnapshot(canonicalRoot, extraExcludes);
+  const sqlIrs: AuditIR[] = [];
+  for (const absFile of scan.files) {
+    if (path.extname(absFile).toLowerCase() !== ".sql") continue;
+    if (isIgnoredSqlHelperFile(canonicalRoot, absFile)) continue;
+    const text = scan.readText(absFile);
+    if (text === undefined || !hasAuditableSql(text)) continue;
+    const rel = toPosixRelative(canonicalRoot, absFile);
+    sqlIrs.push(importSqlDdl(text, rel));
+  }
+  if (sqlIrs.length === 0) {
+    return { endpoints: [], truncated: scan.truncated };
+  }
+  return {
+    endpoints: discoverExposedPostgrestRpcs(mergeAuditIRs(sqlIrs)),
+    truncated: scan.truncated,
+  };
+}
+
+function discoverSchemaSourcesInDir(
+  canonicalRoot: string,
+  extraExcludes?: string[],
+): { schemaSources: AuditSchemaSource[]; truncated: boolean } {
+  const { files, truncated } = walkProjectFiles(canonicalRoot, extraExcludes);
+  const schemaSources: AuditSchemaSource[] = [];
+  const seen = new Set<string>();
+
+  const record = (absFile: string, kind: AuditSchemaSource["kind"], text: string): void => {
+    const key = normKey(absFile);
+    if (seen.has(key)) return;
+    seen.add(key);
+    schemaSources.push({
+      path: toPosixRelative(canonicalRoot, absFile),
+      kind,
+      sha256: hashNormalizedContent(text),
+    });
+  };
+
+  for (const absFile of files) {
+    const ext = path.extname(absFile).toLowerCase();
+    const base = path.basename(absFile);
+    const baseLower = base.toLowerCase();
+    if (ext === ".sql" && !isIgnoredSqlHelperFile(canonicalRoot, absFile)) {
+      const text = safeReadText(absFile);
+      if (text !== undefined && hasAuditableSql(text)) {
+        record(absFile, "sql", text);
+      }
+      continue;
+    }
+    if (isSupabaseTypesCandidate(base)) {
+      const text = safeReadText(absFile);
+      if (
+        text !== undefined &&
+        /\bexport\s+(?:type|interface)\s+Database\b/.test(text) &&
+        /\bTables\s*:\s*\{/.test(text) &&
+        /\bRow\s*:\s*\{/.test(text)
+      ) {
+        record(absFile, "supabase-types", text);
+      }
+      continue;
+    }
+    if (baseLower === "schema.prisma") {
+      const text = safeReadText(absFile);
+      if (text !== undefined) record(absFile, "prisma", text);
+      continue;
+    }
+    if (isOpenApiCandidate(base)) {
+      const text = safeReadText(absFile);
+      if (text !== undefined) record(absFile, "openapi", text);
+      continue;
+    }
+    if (ext === ".ts" || ext === ".js" || ext === ".mts" || ext === ".mjs") {
+      const rel = toPosixRelative(canonicalRoot, absFile);
+      const relLower = rel.toLowerCase();
+      const isCandidateLoc =
+        baseLower.includes("schema") ||
+        relLower.startsWith("db/") ||
+        relLower.includes("/db/") ||
+        relLower.startsWith("drizzle/") ||
+        relLower.includes("/drizzle/");
+      if (isCandidateLoc) {
+        const text = safeReadText(absFile);
+        if (text !== undefined && /\b(?:pgTable|sqliteTable|mysqlTable)\s*\(/.test(text)) {
+          record(absFile, "drizzle", text);
+          continue;
+        }
+      }
+    }
+    const rel = toPosixRelative(canonicalRoot, absFile);
+    if (isEmbeddedSqlCandidate(rel)) {
+      const text = safeReadText(absFile);
+      if (
+        text !== undefined &&
+        /\bCREATE\s+TABLE\b/i.test(text) &&
+        (EMBEDDED_SQL_PATH_RE.test(rel) || EMBEDDED_SQL_LIB_RE.test(text))
+      ) {
+        const embIr = importEmbeddedSqlDdl(text, rel);
+        if (embIr.models.length > 0) {
+          record(absFile, "embedded-sql", text);
+        }
+      }
+    }
+  }
+
+  return { schemaSources, truncated };
+}
+
 function scanAuthFlowInDirInternal(
   rootDir: string,
   extraExcludes?: string[],
+  snapshot?: ProjectScanSnapshot,
 ): { findings: AuditDiagnostic[]; truncated: boolean } {
   const canonicalRoot = realpathSync(path.resolve(rootDir));
-  const { files, truncated } = walkProjectFiles(canonicalRoot, extraExcludes);
+  const scan = snapshot ?? createProjectScanSnapshot(canonicalRoot, extraExcludes);
   const findings: AuditDiagnostic[] = [];
 
   const sqlIrs: AuditIR[] = [];
   const sqlIgnoresByFile = new Map<string, ReturnType<typeof parseAuthFlowIgnores>>();
-  for (const absFile of files) {
+  const sourceFiles: Array<{ absFile: string; relativePath: string; source: string }> = [];
+  for (const absFile of scan.files) {
     const ext = path.extname(absFile).toLowerCase();
     if (ext === ".sql") {
       if (isIgnoredSqlHelperFile(canonicalRoot, absFile)) continue;
-      const text = safeReadText(absFile);
+      const text = scan.readText(absFile);
       if (text === undefined || !hasAuditableSql(text)) continue;
       const rel = toPosixRelative(canonicalRoot, absFile);
       sqlIgnoresByFile.set(rel, parseAuthFlowIgnores(text.split(/\r?\n/)));
@@ -420,16 +618,28 @@ function scanAuthFlowInDirInternal(
       continue;
     }
     if (!ROUTE_SOURCE_EXTS.has(ext)) continue;
-    const text = safeReadText(absFile);
+    const text = scan.readText(absFile);
     if (text === undefined) continue;
     const rel = toPosixRelative(canonicalRoot, absFile);
-    findings.push(...scanSourceForAuthFlowFindings(text, rel));
+    sourceFiles.push({ absFile, relativePath: rel, source: text });
+  }
+
+  const helperIndex = buildProjectHelperIndex(sourceFiles);
+  for (const file of sourceFiles) {
+    const routes = scan.getRoutes(file.absFile, file.relativePath, file.source);
+    findings.push(
+      ...scanSourceForAuthFlowFindings(file.source, file.relativePath, helperIndex, routes),
+    );
   }
 
   if (sqlIrs.length > 0) {
     const mergedSql = mergeAuditIRs(sqlIrs);
     const sqlFindings = [
-      ...findOpenRlsPolicyFindings(mergedSql.rlsHints, mergedSql.models),
+      ...findOpenRlsPolicyFindings(
+        mergedSql.rlsHints,
+        mergedSql.models,
+        mergedSql.sqlPrivilegeOps,
+      ),
       ...findSqlSecurityFindings(mergedSql),
     ];
     for (const diag of sqlFindings) {
@@ -467,7 +677,7 @@ function scanAuthFlowInDirInternal(
           } catch {
             continue;
           }
-          const src = safeReadText(abs);
+          const src = scan.readText(abs);
           if (src !== undefined) {
             return { relPath: toPosixRelative(canonicalRoot, abs), source: src };
           }
@@ -477,7 +687,7 @@ function scanAuthFlowInDirInternal(
     );
   }
 
-  return { findings, truncated };
+  return { findings, truncated: scan.truncated };
 }
 
 export function scanAuthFlowInDir(
@@ -493,6 +703,7 @@ export interface ImportFromDiskOptions {
   prismaFile?: string;
   openapiFile?: string;
   discoverRoutes?: boolean;
+  discoverRpcs?: boolean;
   exclude?: string[];
 }
 
@@ -592,6 +803,7 @@ export function importProjectFromDisk(
     return rel;
   };
 
+  const sqlIrs: AuditIR[] = [];
   for (const sqlAbs of sqlPaths) {
     const text = safeReadText(sqlAbs);
     if (text === undefined) {
@@ -600,11 +812,13 @@ export function importProjectFromDisk(
       irs.push(ir);
       continue;
     }
-    if (autoDiscoveredSql && !hasSchemaDdl(text)) {
+    if (autoDiscoveredSql && !hasAuditableSql(text)) {
       continue;
     }
     const rel = recordSchema(sqlAbs, "sql", text);
-    irs.push(importSqlDdl(text, rel));
+    const sqlIr = importSqlDdl(text, rel);
+    sqlIrs.push(sqlIr);
+    irs.push(sqlIr);
   }
 
   for (const sbTypesAbs of supabaseTypesPaths) {
@@ -670,6 +884,15 @@ export function importProjectFromDisk(
     }
   }
 
+  if (options.discoverRpcs === true && sqlIrs.length > 0) {
+    const rpcEndpoints = discoverExposedPostgrestRpcs(mergeAuditIRs(sqlIrs));
+    if (rpcEndpoints.length > 0) {
+      const rpcIr = emptyAuditIR();
+      rpcIr.endpoints.push(...rpcEndpoints);
+      irs.push(rpcIr);
+    }
+  }
+
   const merged = mergeAuditIRs(irs);
   const emitted = emitVerdictSpec(merged);
 
@@ -691,6 +914,7 @@ export interface InitAuditOptions {
   openapiFile?: string;
   force?: boolean;
   exclude?: string[];
+  discoverRpcs?: boolean;
 }
 
 export interface InitAuditResult {
@@ -741,6 +965,7 @@ export async function initAuditProject(
     ...(options.prismaFile !== undefined ? { prismaFile: options.prismaFile } : {}),
     ...(options.openapiFile !== undefined ? { openapiFile: options.openapiFile } : {}),
     ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+    ...(options.discoverRpcs === true ? { discoverRpcs: true } : {}),
     discoverRoutes: true,
   });
 
@@ -773,6 +998,7 @@ export async function initAuditProject(
     ...(options.exclude !== undefined && options.exclude.length > 0
       ? { exclude: [...options.exclude] }
       : {}),
+    ...(options.discoverRpcs === true ? { discoverRpcs: true } : {}),
   };
 
   mkdirSync(outDir, { recursive: true });
@@ -887,7 +1113,9 @@ export interface AuditCheckOptions {
   solver?: SolverMode;
   strict?: boolean;
   discover?: boolean;
+  discoverRpcs?: boolean;
   authChecks?: boolean;
+  hidePending?: boolean;
   exclude?: string[];
 }
 
@@ -988,16 +1216,34 @@ export async function runAuditCheck(
   }
 
   const effectiveExcludes = mergeExcludes(manifest.exclude, options.exclude);
+  const effectiveDiscoverRpcs = options.discoverRpcs ?? manifest.discoverRpcs ?? false;
   const declared = declaredEndpointNames(specRes);
   const scanWarnings: string[] = [];
+  const snapshot =
+    options.discover || options.authChecks !== false
+      ? createProjectScanSnapshot(projectRoot, effectiveExcludes)
+      : undefined;
   let discoveredRoutes: ImportedEndpoint[] | undefined;
   if (options.discover) {
-    const routeScan = discoverRoutesInDirInternal(projectRoot, effectiveExcludes);
-    discoveredRoutes = routeScan.endpoints;
+    const routeScan = discoverRoutesInDirInternal(projectRoot, effectiveExcludes, snapshot);
+    discoveredRoutes = [...routeScan.endpoints];
     if (routeScan.truncated) {
       scanWarnings.push(
         `Route scan hit limit (MAX_SCAN_FILES=${MAX_SCAN_FILES}, MAX_SCAN_DIRS=${MAX_SCAN_DIRS}, or MAX_SCAN_DEPTH=${MAX_SCAN_DEPTH}); pass --exclude to narrow the scan.`,
       );
+    }
+    if (effectiveDiscoverRpcs) {
+      const rpcScan = discoverExposedRpcsInDir(projectRoot, effectiveExcludes, snapshot);
+      const seenKeys = new Set<string>(
+        discoveredRoutes.map((ep) => `${ep.method}|${ep.route}`),
+      );
+      for (const rpc of rpcScan.endpoints) {
+        const key = `${rpc.method}|${rpc.route}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          discoveredRoutes.push(rpc);
+        }
+      }
     }
   }
 
@@ -1009,11 +1255,12 @@ export async function runAuditCheck(
     currentSchemaHashes,
     ...(discoveredRoutes !== undefined ? { discoveredRoutes } : {}),
     strict: options.strict ?? false,
+    hidePending: options.hidePending ?? false,
   });
 
   const auditDiagnostics: AuditDiagnostic[] = [...drift.diagnostics];
   if (options.authChecks !== false) {
-    const authScan = scanAuthFlowInDirInternal(projectRoot, effectiveExcludes);
+    const authScan = scanAuthFlowInDirInternal(projectRoot, effectiveExcludes, snapshot);
     auditDiagnostics.push(...authScan.findings);
     if (authScan.truncated && !scanWarnings.some((w) => w.includes("MAX_SCAN_DEPTH"))) {
       scanWarnings.push(
@@ -1045,6 +1292,9 @@ export async function runAuditCheck(
     verdictDiagnostics,
     auditDiagnostics,
     provedClaimCount: provedClaims.length,
+    ...(drift.omittedPendingCount !== undefined
+      ? { omittedPendingCount: drift.omittedPendingCount }
+      : {}),
     manifestPath,
     projectRoot,
     manifestData: manifest,
@@ -1122,7 +1372,7 @@ export async function lockAuditPolicies(
     };
   }
 
-  const lock = extractSpecLock(compiled.program);
+  const lock = extractSpecLock(compiled.program, { scope: "policy" });
   mkdirSync(path.dirname(lockAbs), { recursive: true });
   writeFileSync(lockAbs, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
 
@@ -1152,6 +1402,7 @@ export interface SyncAuditOptions {
   markVerified?: boolean;
   markDeclared?: boolean;
   discover?: boolean;
+  discoverRpcs?: boolean;
   lockFile?: string;
   solver?: SolverMode;
   exclude?: string[];
@@ -1163,6 +1414,7 @@ export interface SyncAuditResult {
   updatedEndpoints: string[];
   updatedSchemas: string[];
   addedRoutes: string[];
+  addedSchemas: string[];
   errorCount: number;
   verdictDiagnostics: Diagnostic[];
   error?: string;
@@ -1191,6 +1443,7 @@ export async function syncAuditManifest(
       updatedEndpoints: [],
       updatedSchemas: [],
       addedRoutes: [],
+      addedSchemas: [],
       errorCount: verdictErrorCount,
       verdictDiagnostics: check.verdictDiagnostics,
       error: `Refusing to sync audit manifest: Verdict specification has ${verdictErrorCount} error(s). Fix spec or lock failures first.`,
@@ -1202,6 +1455,7 @@ export async function syncAuditManifest(
   const updatedEndpoints: string[] = [];
   const updatedSchemas: string[] = [];
   const addedRoutes: string[] = [];
+  const addedSchemas: string[] = [];
 
   const nextManifest: AuditManifest = {
     ...check.manifestData,
@@ -1229,12 +1483,14 @@ export async function syncAuditManifest(
           updatedEndpoints: [],
           updatedSchemas: [],
           addedRoutes: [],
+          addedSchemas: [],
           errorCount: 1,
           verdictDiagnostics: [],
           error: `Cannot mark '${mapping.verdictEndpoint}' as verified: endpoint is not declared in ${nextManifest.specEntry}.`,
         };
       }
       mapping.status = "verified";
+      mapping.verificationSource = "manual";
       mapping.lastVerifiedAt = now;
       if (!updatedEndpoints.includes(mapping.verdictEndpoint)) {
         updatedEndpoints.push(mapping.verdictEndpoint);
@@ -1242,6 +1498,7 @@ export async function syncAuditManifest(
     } else if (options.markDeclared === true && declaredSet.has(mapping.verdictEndpoint)) {
       if (mapping.status !== "verified") {
         mapping.status = "verified";
+        mapping.verificationSource = "declared";
         mapping.lastVerifiedAt = now;
         if (!updatedEndpoints.includes(mapping.verdictEndpoint)) {
           updatedEndpoints.push(mapping.verdictEndpoint);
@@ -1262,7 +1519,36 @@ export async function syncAuditManifest(
 
   if (options.discover === true) {
     const effectiveExcludes = mergeExcludes(check.manifestData.exclude, options.exclude);
-    const discovered = discoverRoutesInDir(check.projectRoot, effectiveExcludes);
+    const effectiveDiscoverRpcs = options.discoverRpcs ?? check.manifestData.discoverRpcs ?? false;
+    const discoveredSchemas = discoverSchemaSourcesInDir(
+      check.projectRoot,
+      effectiveExcludes,
+    );
+    const existingSchemaKeys = new Set<string>(
+      nextManifest.schemaSources.map((s) => normKey(path.resolve(check.projectRoot, s.path))),
+    );
+    for (const schema of discoveredSchemas.schemaSources) {
+      const schemaKey = normKey(path.resolve(check.projectRoot, schema.path));
+      if (existingSchemaKeys.has(schemaKey)) continue;
+      existingSchemaKeys.add(schemaKey);
+      nextManifest.schemaSources.push(schema);
+      addedSchemas.push(schema.path);
+    }
+
+    const discovered = [...discoverRoutesInDir(check.projectRoot, effectiveExcludes)];
+    if (effectiveDiscoverRpcs) {
+      const rpcScan = discoverExposedRpcsInDir(check.projectRoot, effectiveExcludes);
+      const seenRouteKeys = new Set<string>(
+        discovered.map((r) => `${r.method}|${r.route}`),
+      );
+      for (const rpc of rpcScan.endpoints) {
+        const key = `${rpc.method}|${rpc.route}`;
+        if (!seenRouteKeys.has(key)) {
+          seenRouteKeys.add(key);
+          discovered.push(rpc);
+        }
+      }
+    }
     const existingExactKeys = new Set<string>();
     const existingLooseKeys = new Set<string>();
     const existingNames = new Set<string>();
@@ -1321,6 +1607,7 @@ export async function syncAuditManifest(
     updatedEndpoints,
     updatedSchemas,
     addedRoutes,
+    addedSchemas,
     errorCount: 0,
     verdictDiagnostics: check.verdictDiagnostics,
   };

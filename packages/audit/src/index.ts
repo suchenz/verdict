@@ -50,6 +50,7 @@ export type {
   AuditEndpointStatus,
   AuditManifest,
   AuditReportPayload,
+  AuditRiskLevel,
   AuditSchemaSource,
   DriftEvaluationInput,
   DriftEvaluationResult,
@@ -77,14 +78,19 @@ export type {
   SyncAuditOptions,
   SyncAuditResult,
 } from "./fs-audit.js";
+export type { ProjectHelperIndex } from "./auth-checks.js";
 export {
+  buildProjectHelperIndex,
   findOpenRlsPolicyFindings,
   isAuthFlowDiagnosticSuppressed,
   parseAuthFlowIgnores,
   scanSourceForAuthFlowFindings,
   scanSupabaseConfigAuthFindings,
 } from "./auth-checks.js";
-export { findSqlSecurityFindings } from "./sql-checks.js";
+export {
+  discoverExposedPostgrestRpcs,
+  findSqlSecurityFindings,
+} from "./sql-checks.js";
 export {
   discoverRoutesInDir,
   importProjectFromDisk,

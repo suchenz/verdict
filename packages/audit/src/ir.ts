@@ -98,6 +98,8 @@ export interface ImportedEndpoint {
   inferredEffects?: string[];
   inferredTables?: string[];
   inferredExterns?: ImportedExternHint[];
+  inferredActions?: string[];
+  methodAgnostic?: boolean;
 }
 
 export interface DroppedRlsPolicy {
@@ -595,6 +597,14 @@ export function mergeAuditIRs(irs: AuditIR[]): AuditIR {
           }
           existingEp.inferredExterns = [...mergedExterns.values()];
         }
+        if (ep.inferredActions !== undefined && ep.inferredActions.length > 0) {
+          existingEp.inferredActions = [
+            ...new Set<string>([...(existingEp.inferredActions ?? []), ...ep.inferredActions]),
+          ];
+        }
+        if (ep.methodAgnostic === true) {
+          existingEp.methodAgnostic = true;
+        }
         continue;
       }
 
@@ -615,6 +625,8 @@ export function mergeAuditIRs(irs: AuditIR[]): AuditIR {
         ...(ep.inferredExterns !== undefined
           ? { inferredExterns: ep.inferredExterns.map(cloneExternHint) }
           : {}),
+        ...(ep.inferredActions !== undefined ? { inferredActions: [...ep.inferredActions] } : {}),
+        ...(ep.methodAgnostic === true ? { methodAgnostic: true } : {}),
       };
       endpointByRouteKey.set(routeKey, cloned);
       endpoints.push(cloned);

@@ -118,7 +118,7 @@ export function extractSharedSpecHeader(program: Program): SharedSpecHeader {
   return header;
 }
 
-export const COMPILER_VERSION = "0.8.0";
+export const COMPILER_VERSION = "0.8.1";
 
 export function computeEndpointCacheKeyWithShared(
   endpoint: EndpointDecl,

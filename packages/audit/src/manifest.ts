@@ -19,13 +19,18 @@ export type AuditDiagnosticCode =
   | "VRD-A210"
   | "VRD-A211"
   | "VRD-A212"
-  | "VRD-A213";
+  | "VRD-A213"
+  | "VRD-A214";
 
 export type AuditDiagnosticCategory = "audit_drift" | "auth_flow";
+
+export type AuditRiskLevel = "critical" | "high" | "medium" | "low" | "info";
 
 export interface AuditDiagnostic {
   code: AuditDiagnosticCode;
   severity: "error" | "warning";
+  risk?: AuditRiskLevel;
+  subcode?: string;
   category: AuditDiagnosticCategory;
   message: string;
   span: Span;
@@ -50,6 +55,7 @@ export interface AuditEndpointMapping {
   sourceSha256: string;
   status: AuditEndpointStatus;
   lastVerifiedAt?: string;
+  verificationSource?: "manual" | "declared";
 }
 
 export interface AuditManifest {
@@ -62,11 +68,13 @@ export interface AuditManifest {
   schemaSources: AuditSchemaSource[];
   endpoints: AuditEndpointMapping[];
   exclude?: string[];
+  discoverRpcs?: boolean;
 }
 
 export interface AuditCoverage {
   total: number;
   verified: number;
+  declaredOnly?: number;
   pending: number;
   stale: number;
   unmapped: number;
@@ -81,6 +89,7 @@ export interface DriftEvaluationInput {
   currentSchemaHashes: Map<string, string | null>;
   discoveredRoutes?: ImportedEndpoint[];
   strict?: boolean;
+  hidePending?: boolean;
 }
 
 export interface DriftEvaluationResult {
@@ -89,6 +98,7 @@ export interface DriftEvaluationResult {
   staleEndpoints: string[];
   changedSchemas: string[];
   newRoutes: ImportedEndpoint[];
+  omittedPendingCount?: number;
 }
 
 export interface AuditReportPayload {
@@ -106,6 +116,7 @@ export interface AuditReportPayload {
   verdictDiagnostics: Diagnostic[];
   auditDiagnostics: AuditDiagnostic[];
   provedClaimCount: number;
+  omittedPendingCount?: number;
 }
 
 export function normalizeContentForHash(content: string): string {
@@ -218,6 +229,9 @@ export function parseAuditManifest(rawJson: string): AuditManifest {
       ...(typeof raw["sourceLine"] === "number" ? { sourceLine: raw["sourceLine"] } : {}),
       ...(typeof raw["sourceSymbol"] === "string" ? { sourceSymbol: raw["sourceSymbol"] } : {}),
       ...(typeof raw["lastVerifiedAt"] === "string" ? { lastVerifiedAt: raw["lastVerifiedAt"] } : {}),
+      ...(raw["verificationSource"] === "manual" || raw["verificationSource"] === "declared"
+        ? { verificationSource: raw["verificationSource"] }
+        : {}),
     });
   }
 
@@ -238,6 +252,7 @@ export function parseAuditManifest(rawJson: string): AuditManifest {
     ...(typeof parsed["lockFile"] === "string" ? { lockFile: parsed["lockFile"] } : {}),
     ...(typeof parsed["policyLockFile"] === "string" ? { policyLockFile: parsed["policyLockFile"] } : {}),
     ...(exclude !== undefined && exclude.length > 0 ? { exclude } : {}),
+    ...(parsed["discoverRpcs"] === true ? { discoverRpcs: true } : {}),
   };
 
   return manifest;
@@ -252,6 +267,7 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
     currentSchemaHashes,
     discoveredRoutes,
     strict = false,
+    hidePending = false,
   } = input;
 
   const diagnostics: AuditDiagnostic[] = [];
@@ -266,7 +282,9 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
   const mappedByRoute = new Map<string, AuditEndpointMapping[]>();
 
   let verifiedCount = 0;
+  let declaredOnlyCount = 0;
   let pendingCount = 0;
+  let omittedPendingCount = 0;
 
   for (const schema of manifest.schemaSources) {
     const currentHash = currentSchemaHashes.get(schema.path);
@@ -275,6 +293,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
       diagnostics.push({
         code: "VRD-A102",
         severity: "error",
+        risk: "high",
+        subcode: "schema_drift",
         category: "audit_drift",
         message: `Tracked schema source '${schema.path}' is missing or unreadable.`,
         span: makeSpan(schema.path),
@@ -286,6 +306,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
       diagnostics.push({
         code: "VRD-A102",
         severity: "error",
+        risk: "high",
+        subcode: "schema_drift",
         category: "audit_drift",
         message: `Schema source '${schema.path}' changed since last Verdict sync.`,
         span: makeSpan(schema.path),
@@ -316,6 +338,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
       diagnostics.push({
         code: "VRD-A103",
         severity: "error",
+        risk: "high",
+        subcode: "mapping_broken",
         category: "audit_drift",
         message: `Mapped source file '${mapping.sourceFile}' for endpoint '${mapping.verdictEndpoint}' is missing.`,
         span: makeSpan(mapping.sourceFile, mapping.sourceLine ?? 1),
@@ -331,6 +355,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
       diagnostics.push({
         code: "VRD-A101",
         severity: "error",
+        risk: "high",
+        subcode: "source_drift",
         category: "audit_drift",
         message: `Source file '${mapping.sourceFile}' changed since endpoint '${mapping.verdictEndpoint}' was last verified.`,
         span: makeSpan(mapping.sourceFile, mapping.sourceLine ?? 1),
@@ -344,6 +370,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
         diagnostics.push({
           code: "VRD-A103",
           severity: "error",
+          risk: "high",
+          subcode: "mapping_broken",
           category: "audit_drift",
           message: `Endpoint '${mapping.verdictEndpoint}' is marked verified in audit.manifest.json but is not declared in ${manifest.specEntry}.`,
           span: makeSpan(manifestFile),
@@ -351,17 +379,26 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
         });
       } else if (!isDrifted) {
         verifiedCount += 1;
+        if (mapping.verificationSource === "declared") {
+          declaredOnlyCount += 1;
+        }
       }
     } else {
       pendingCount += 1;
-      diagnostics.push({
-        code: "VRD-A103",
-        severity: strict ? "error" : "warning",
-        category: "audit_drift",
-        message: `Endpoint '${mapping.verdictEndpoint}' (${mapping.method} ${mapping.route}) is pending shadow-spec verification.`,
-        span: makeSpan(mapping.sourceFile, mapping.sourceLine ?? 1),
-        fixHint: `Translate '${mapping.sourceFile}' into endpoint '${mapping.verdictEndpoint}' in ${manifest.specEntry} and run 'verdict audit sync --endpoint ${mapping.verdictEndpoint} --mark-verified'.`,
-      });
+      if (hidePending && !strict) {
+        omittedPendingCount += 1;
+      } else {
+        diagnostics.push({
+          code: "VRD-A103",
+          severity: strict ? "error" : "warning",
+          risk: "info",
+          subcode: "pending_coverage",
+          category: "audit_drift",
+          message: `Endpoint '${mapping.verdictEndpoint}' (${mapping.method} ${mapping.route}) is pending shadow-spec verification.`,
+          span: makeSpan(mapping.sourceFile, mapping.sourceLine ?? 1),
+          fixHint: `Translate '${mapping.sourceFile}' into endpoint '${mapping.verdictEndpoint}' in ${manifest.specEntry} and run 'verdict audit sync --endpoint ${mapping.verdictEndpoint} --mark-verified'.`,
+        });
+      }
     }
   }
 
@@ -372,6 +409,8 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
       diagnostics.push({
         code: "VRD-A104",
         severity: strict ? "error" : "warning",
+        risk: "low",
+        subcode: "unmapped_spec",
         category: "audit_drift",
         message: `Verdict endpoint '${name}' is declared in ${manifest.specEntry} but not mapped to any source file in audit.manifest.json.`,
         span: makeSpan(manifestFile),
@@ -395,29 +434,36 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
     for (const route of discoveredRoutes) {
       const exactKey = `${route.method}|${route.sourceFile ?? ""}|${route.route}`;
       const looseKey = `${route.method}|${route.route}`;
+      const existingAtSameFileRoute =
+        mappedByFileAndRoute.get(`${route.sourceFile ?? ""}|${route.route}`) ?? [];
       const isMapped =
         mappedExactKeys.has(exactKey) ||
-        mappedLooseKeys.has(looseKey);
+        mappedLooseKeys.has(looseKey) ||
+        (route.methodAgnostic === true && existingAtSameFileRoute.length > 0);
       if (!isMapped) {
         newRoutes.push(route);
-        const sameFileMatches = (
-          mappedByFileAndRoute.get(`${route.sourceFile ?? ""}|${route.route}`) ?? []
-        ).filter((m) => m.method !== route.method && !isMappingStillPresent(m));
+        const sameFileMatches = existingAtSameFileRoute.filter(
+          (m) => m.method !== route.method && !isMappingStillPresent(m),
+        );
         const matches =
           sameFileMatches.length > 0
             ? sameFileMatches
             : (mappedByRoute.get(route.route) ?? []).filter(
                 (m) => m.method !== route.method && !isMappingStillPresent(m),
               );
-        const fixHint =
-          matches.length > 0
-            ? `Manifest already tracks '${route.route}' as ${matches.map((m) => `${m.method} (${m.verdictEndpoint})`).join(", ")}. Update the method to ${route.method} in audit.manifest.json and ${manifest.specEntry}, or run 'verdict audit sync --discover' to add the new route.`
-            : "Run 'verdict audit sync --discover' to track it as pending, then model and verify it in Verdict.";
+        const isMethodMismatch = matches.length > 0;
+        const fixHint = isMethodMismatch
+          ? `Manifest already tracks '${route.route}' as ${matches.map((m) => `${m.method} (${m.verdictEndpoint})`).join(", ")}. Update the method to ${route.method} in audit.manifest.json and ${manifest.specEntry}, or run 'verdict audit sync --discover' to add the new route.`
+          : "Run 'verdict audit sync --discover' to track it as pending, then model and verify it in Verdict.";
         diagnostics.push({
           code: "VRD-A105",
           severity: "error",
+          risk: "medium",
+          subcode: isMethodMismatch ? "method_mismatch" : "new_route",
           category: "audit_drift",
-          message: `Unmapped route discovered: ${route.method} ${route.route} (${route.sourceFile ?? "unknown"}).`,
+          message: isMethodMismatch
+            ? `Route HTTP method mismatch: discovered ${route.method} ${route.route} (${route.sourceFile ?? "unknown"}), but manifest tracks it as ${matches.map((m) => m.method).join(", ")}.`
+            : `Unmapped route discovered: ${route.method} ${route.route} (${route.sourceFile ?? "unknown"}).`,
           span: makeSpan(route.sourceFile ?? manifestFile, route.sourceLine ?? 1),
           fixHint,
         });
@@ -433,6 +479,7 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
     coverage: {
       total,
       verified: verifiedCount,
+      ...(declaredOnlyCount > 0 ? { declaredOnly: declaredOnlyCount } : {}),
       pending: pendingCount,
       stale: staleEndpoints.length,
       unmapped: unmappedCount,
@@ -441,7 +488,68 @@ export function evaluateAuditDrift(input: DriftEvaluationInput): DriftEvaluation
     staleEndpoints,
     changedSchemas,
     newRoutes,
+    ...(omittedPendingCount > 0 ? { omittedPendingCount } : {}),
   };
+}
+
+const RISK_ORDER: Record<AuditRiskLevel, number> = {
+  critical: 5,
+  high: 4,
+  medium: 3,
+  low: 2,
+  info: 1,
+};
+
+const RISK_LEVEL_DISPLAY_ORDER: readonly AuditRiskLevel[] = [
+  "critical",
+  "high",
+  "medium",
+  "low",
+  "info",
+];
+
+const RISK_TO_SARIF_SCORE: Record<AuditRiskLevel, string> = {
+  critical: "9.5",
+  high: "8.0",
+  medium: "5.5",
+  low: "3.0",
+  info: "1.0",
+};
+
+function sortAuditDiagnostics(diags: readonly AuditDiagnostic[]): AuditDiagnostic[] {
+  return [...diags].sort((a, b) => {
+    if (a.severity !== b.severity) {
+      return a.severity === "error" ? -1 : 1;
+    }
+    const ra = a.risk !== undefined ? RISK_ORDER[a.risk] : 0;
+    const rb = b.risk !== undefined ? RISK_ORDER[b.risk] : 0;
+    if (ra !== rb) return rb - ra;
+    if (a.span.file !== b.span.file) {
+      return a.span.file < b.span.file ? -1 : 1;
+    }
+    return a.span.startLine - b.span.startLine;
+  });
+}
+
+function summarizeRisks(diags: readonly AuditDiagnostic[]): string | undefined {
+  const counts: Record<AuditRiskLevel, number> = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    info: 0,
+  };
+  let total = 0;
+  for (const d of diags) {
+    if (d.risk !== undefined) {
+      counts[d.risk] += 1;
+      total += 1;
+    }
+  }
+  if (total === 0) return undefined;
+  return RISK_LEVEL_DISPLAY_ORDER.filter((lvl) => counts[lvl] > 0)
+    .map((lvl) => `${lvl}=${counts[lvl]}`)
+    .join(", ");
 }
 
 export function formatAuditReportHuman(report: AuditReportPayload): string {
@@ -454,8 +562,10 @@ export function formatAuditReportHuman(report: AuditReportPayload): string {
     lines.push("");
   }
 
-  for (const d of report.auditDiagnostics) {
-    lines.push(`${d.severity}[${d.code}]: ${d.message}`);
+  const sortedAudit = sortAuditDiagnostics(report.auditDiagnostics);
+  for (const d of sortedAudit) {
+    const tag = d.risk !== undefined ? `${d.code}/${d.risk}` : d.code;
+    lines.push(`${d.severity}[${tag}]: ${d.message}`);
     lines.push(`  --> ${d.span.file}:${d.span.startLine}:${d.span.startCol}`);
     lines.push(`  fix: ${d.fixHint}`);
     lines.push("");
@@ -463,7 +573,9 @@ export function formatAuditReportHuman(report: AuditReportPayload): string {
 
   const solverSuffix = report.solverUsed !== undefined ? ` (solver: ${report.solverUsed})` : "";
   const cov = report.coverage;
-  const covLine = `Coverage: ${cov.verified}/${cov.total} verified (${cov.percent}%), ${cov.pending} pending, ${cov.stale} stale, ${cov.unmapped} unmapped.`;
+  const declaredSuffix =
+    (cov.declaredOnly ?? 0) > 0 ? ` (${cov.declaredOnly} declared-only)` : "";
+  const covLine = `Coverage: ${cov.verified}/${cov.total} verified${declaredSuffix} (${cov.percent}%), ${cov.pending} pending, ${cov.stale} stale, ${cov.unmapped} unmapped.`;
 
   if (report.ok) {
     lines.push(
@@ -474,7 +586,16 @@ export function formatAuditReportHuman(report: AuditReportPayload): string {
       `AUDIT FAILED: ${report.errorCount} error${report.errorCount === 1 ? "" : "s"}, ${report.warningCount} warning${report.warningCount === 1 ? "" : "s"}${solverSuffix}.`,
     );
   }
+  const riskSummary = summarizeRisks(sortedAudit);
+  if (riskSummary !== undefined) {
+    lines.push(`Risk summary: ${riskSummary}.`);
+  }
   lines.push(covLine);
+  if ((report.omittedPendingCount ?? 0) > 0) {
+    lines.push(
+      `Note: ${report.omittedPendingCount} pending endpoint reminder(s) omitted (--no-pending).`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -495,9 +616,9 @@ function escapeMarkdownCell(text: string): string {
 }
 
 export function formatAuditReportSarif(report: AuditReportPayload): string {
-  const allDiags = [
+  const allDiags: Array<Diagnostic | AuditDiagnostic> = [
     ...report.verdictDiagnostics,
-    ...report.auditDiagnostics,
+    ...sortAuditDiagnostics(report.auditDiagnostics),
   ];
   const ruleMap = new Map<
     string,
@@ -512,22 +633,35 @@ export function formatAuditReportSarif(report: AuditReportPayload): string {
       });
     }
   }
-  const results = allDiags.map((d) => ({
-    ruleId: d.code,
-    level: d.severity === "error" ? "error" : "warning",
-    message: { text: `${d.message} Fix: ${d.fixHint}` },
-    locations: [
-      {
-        physicalLocation: {
-          artifactLocation: { uri: d.span.file.replaceAll("\\", "/") },
-          region: {
-            startLine: Math.max(1, d.span.startLine),
-            startColumn: Math.max(1, d.span.startCol),
+  const results = allDiags.map((d) => {
+    const risk = "risk" in d ? d.risk : undefined;
+    const subcode = "subcode" in d ? d.subcode : undefined;
+    const hasProps = risk !== undefined || subcode !== undefined;
+    return {
+      ruleId: d.code,
+      level: d.severity === "error" ? "error" : "warning",
+      message: { text: `${d.message} Fix: ${d.fixHint}` },
+      ...(hasProps
+        ? {
+            properties: {
+              ...(risk !== undefined ? { "security-severity": RISK_TO_SARIF_SCORE[risk] } : {}),
+              ...(subcode !== undefined ? { subcode } : {}),
+            },
+          }
+        : {}),
+      locations: [
+        {
+          physicalLocation: {
+            artifactLocation: { uri: d.span.file.replaceAll("\\", "/") },
+            region: {
+              startLine: Math.max(1, d.span.startLine),
+              startColumn: Math.max(1, d.span.startCol),
+            },
           },
         },
-      },
-    ],
-  }));
+      ],
+    };
+  });
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -536,7 +670,7 @@ export function formatAuditReportSarif(report: AuditReportPayload): string {
         tool: {
           driver: {
             name: "Verdict",
-            version: "0.8.0",
+            version: "0.8.1",
             rules: [...ruleMap.values()],
           },
         },
@@ -551,6 +685,10 @@ export function formatAuditReportMarkdown(report: AuditReportPayload): string {
   const status = report.ok ? "PASS" : "FAILED";
   const solver = report.solverUsed ?? "auto";
   const cov = report.coverage;
+  const sortedAudit = sortAuditDiagnostics(report.auditDiagnostics);
+  const riskSummary = summarizeRisks(sortedAudit);
+  const declaredSuffix =
+    (cov.declaredOnly ?? 0) > 0 ? ` (${cov.declaredOnly} declared-only)` : "";
   const lines: string[] = [
     `## Verdict Shadow Audit (${status})`,
     "",
@@ -561,23 +699,31 @@ export function formatAuditReportMarkdown(report: AuditReportPayload): string {
     `| Claims proved | ${report.provedClaimCount} |`,
     `| Errors | ${report.errorCount} |`,
     `| Warnings | ${report.warningCount} |`,
-    `| Coverage | ${cov.verified}/${cov.total} (${cov.percent}%), ${cov.pending} pending, ${cov.stale} stale, ${cov.unmapped} unmapped |`,
+    ...(riskSummary !== undefined ? [`| Risk summary | ${escapeMarkdownCell(riskSummary)} |`] : []),
+    `| Coverage | ${cov.verified}/${cov.total} (${cov.percent}%)${declaredSuffix}, ${cov.pending} pending, ${cov.stale} stale, ${cov.unmapped} unmapped |`,
   ];
 
-  const allDiags = [
+  const allDiags: Array<Diagnostic | AuditDiagnostic> = [
     ...report.verdictDiagnostics,
-    ...report.auditDiagnostics,
+    ...sortedAudit,
   ];
   if (allDiags.length > 0) {
     lines.push("");
-    lines.push("| Severity | Code | Location | Message | Fix |");
-    lines.push("| --- | --- | --- | --- | --- |");
+    lines.push("| Severity | Risk | Code | Location | Message | Fix |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
     for (const d of allDiags) {
       const loc = `${d.span.file.replaceAll("\\", "/")}:${d.span.startLine}`;
+      const riskLabel = "risk" in d && d.risk !== undefined ? d.risk : "-";
       lines.push(
-        `| ${d.severity} | \`${d.code}\` | \`${escapeMarkdownCell(loc)}\` | ${escapeMarkdownCell(d.message)} | ${escapeMarkdownCell(d.fixHint)} |`,
+        `| ${d.severity} | ${riskLabel} | \`${d.code}\` | \`${escapeMarkdownCell(loc)}\` | ${escapeMarkdownCell(d.message)} | ${escapeMarkdownCell(d.fixHint)} |`,
       );
     }
+  }
+  if ((report.omittedPendingCount ?? 0) > 0) {
+    lines.push("");
+    lines.push(
+      `Note: ${report.omittedPendingCount} pending endpoint reminder(s) omitted (\`--no-pending\`).`,
+    );
   }
   return lines.join("\n");
 }

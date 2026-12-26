@@ -457,4 +457,92 @@ endpoint POST spend(actor: AuthUser, walletId: Id, amount: Int) -> { ok: Bool }
     expect(diags[0]?.fixHint).toContain("policyLockFile");
     expect(diags[0]?.fixHint).toContain("verdict audit lock");
   });
+
+  it("round-trips scope: policy and emits a single VRD-E701 against specs with endpoints and extern fns", () => {
+    const policiesOnly = `
+      model Booking {
+        id: Id
+        tenantId: Id
+      }
+      policy Booking.read(actor, row) {
+        actor.isActive && row.tenantId == actor.tenantId
+      }
+    `;
+    const parsedPolicies = parse(policiesOnly, "policies.vrd");
+    expect(parsedPolicies.diagnostics).toEqual([]);
+    const policyLock = extractSpecLock(parsedPolicies.program, { scope: "policy" });
+    expect(policyLock.scope).toBe("policy");
+
+    const reparsed = parseSpecLock(JSON.stringify(policyLock));
+    expect(reparsed.scope).toBe("policy");
+    expect(verifySpecLock(parsedPolicies.program, reparsed)).toEqual([]);
+
+    const appWithMultiple = `
+      model Booking {
+        id: Id
+        tenantId: Id
+      }
+      policy Booking.read(actor, row) {
+        actor.isActive && row.tenantId == actor.tenantId
+      }
+      extern fn sendNotice(msg: String) -> { ok: Bool }
+      extern fn chargeCard(amount: Int) -> { ok: Bool }
+      @rate_limit(max: 20, per: "1m")
+      endpoint GET getBooking(actor: AuthUser, id: Id) -> Booking
+        effects { db.read(Booking) }
+      {
+        let b = db.Booking.get(id)
+        guard b.tenantId == actor.tenantId else deny(403)
+        return b
+      }
+      @rate_limit(max: 20, per: "1m")
+      endpoint POST pingBooking(actor: AuthUser) -> { ok: Bool }
+        effects { extern.sendNotice }
+      {
+        let r = sendNotice("hi")
+        return r
+      }
+    `;
+    const appDiags = verifySpecLock(parse(appWithMultiple, "app.vrd").program, reparsed);
+    expect(appDiags).toHaveLength(1);
+    expect(appDiags[0]?.code).toBe("VRD-E701");
+    expect(appDiags[0]?.message).toContain("2 endpoint(s)");
+    expect(appDiags[0]?.message).toContain("2 extern function(s)");
+    expect(appDiags[0]?.fixHint).toContain("policyLockFile");
+    expect(appDiags[0]?.fixHint).toContain("verdict audit check");
+
+    const tamperedPolicyApp = appWithMultiple.replace(
+      "actor.isActive && row.tenantId == actor.tenantId",
+      "actor.isActive",
+    );
+    const tamperedDiags = verifySpecLock(parse(tamperedPolicyApp, "app.vrd").program, reparsed);
+    expect(tamperedDiags).toHaveLength(2);
+    expect(tamperedDiags.some((d) => d.message.includes("Booking.read"))).toBe(true);
+    expect(tamperedDiags.some((d) => d.message.includes("Policy-only lockfile"))).toBe(true);
+
+    expect(() =>
+      parseSpecLock(JSON.stringify({ ...policyLock, scope: "partial" })),
+    ).toThrow(/'scope' must be 'full' or 'policy'/);
+  });
+
+  it("includes policyLockFile hint on legacy policy-only lockfiles for unlocked extern fns", () => {
+    const policiesOnly = `
+      model Booking {
+        id: Id
+        tenantId: Id
+      }
+      policy Booking.read(actor, row) {
+        actor.isActive && row.tenantId == actor.tenantId
+      }
+    `;
+    const legacyLock = lockFromSource(policiesOnly);
+    expect(legacyLock.scope).toBeUndefined();
+    const withExtern = `${policiesOnly}
+      extern fn sendNotice(msg: String) -> { ok: Bool }
+    `;
+    const diags = verifySpecLock(parse(withExtern, "app.vrd").program, legacyLock);
+    expect(diags).toHaveLength(1);
+    expect(diags[0]?.code).toBe("VRD-E701");
+    expect(diags[0]?.fixHint).toContain("policyLockFile");
+  });
 });

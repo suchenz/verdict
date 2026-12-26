@@ -1387,7 +1387,7 @@ export function createVerdictLspServer(options?: VerdictLspServerOptions): {
             },
             serverInfo: {
               name: "verdict-lsp",
-              version: "0.8.0",
+              version: "0.8.1",
             },
           });
         }

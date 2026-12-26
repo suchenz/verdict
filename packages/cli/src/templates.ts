@@ -52,12 +52,12 @@ function saasFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect sqlite --out src/generated",
     },
     dependencies: {
-      "@verdict-lang/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.1",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict-lang/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.1",
     },
   };
 
@@ -246,12 +246,12 @@ function agentApiFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect sqlite --out src/generated",
     },
     dependencies: {
-      "@verdict-lang/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.1",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict-lang/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.1",
     },
   };
 
@@ -445,12 +445,12 @@ function workersFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect postgres --out src/generated",
     },
     dependencies: {
-      "@verdict-lang/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.1",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict-lang/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.1",
     },
   };
 

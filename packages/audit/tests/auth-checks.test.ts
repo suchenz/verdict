@@ -9,6 +9,7 @@ import {
   importSqlDdl,
   initAuditProject,
   runAuditCheck,
+  scanAuthFlowInDir,
   scanSourceForAuthFlowFindings,
   scanSupabaseConfigAuthFindings,
 } from "../src/index.js";
@@ -1581,5 +1582,393 @@ return Response.json({ actor });`,
       "src/routes/login.ts",
     );
     expect(deleteOnlyRateLimitTable.filter((f) => f.code === "VRD-A204")).toHaveLength(1);
+  });
+
+  it("tracks local const sanitized bindings and Date.toISOString() expressions (VRD-A212)", () => {
+    const localQuoted = scanSourceForAuthFlowFindings(
+      `export async function search(sb: any, term: string) {
+  const safe = pgrstQuote(term);
+  return sb.from("users").select("id").or(\`full_name.ilike.%\${safe}%\`);
+}`,
+      "src/repositories/users.ts",
+    );
+    expect(localQuoted.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const localTemplate = scanSourceForAuthFlowFindings(
+      `export async function search(sb: any, term: string) {
+  const pattern = \`%\${pgrstQuote(term)}%\`;
+  return sb.from("users").select("id").or(\`full_name.ilike.\${pattern}\`);
+}`,
+      "src/repositories/users.ts",
+    );
+    expect(localTemplate.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const varDateIso = scanSourceForAuthFlowFindings(
+      `export async function recent(sb: any, cutoffDate: Date) {
+  const ts = cutoffDate.toISOString();
+  return sb.from("events").select("id").or(\`created_at.gt.\${ts}\`);
+}`,
+      "supabase/functions/_shared/events.ts",
+    );
+    expect(varDateIso.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const inlineDateIso = scanSourceForAuthFlowFindings(
+      `export async function recent(sb: any, cutoffDate: Date) {
+  return sb.from("events").select("id").or(\`created_at.gt.\${cutoffDate.toISOString()}\`);
+}`,
+      "supabase/functions/_shared/events.ts",
+    );
+    expect(inlineDateIso.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const localHtmlSanitize = scanSourceForAuthFlowFindings(
+      `export async function search(sb: any, term: string) {
+  const bad = sanitizeHtml(term);
+  return sb.from("users").select("id").or(\`full_name.ilike.%\${bad}%\`);
+}`,
+      "src/repositories/users.ts",
+    );
+    expect(localHtmlSanitize.filter((f) => f.code === "VRD-A212")).toHaveLength(1);
+
+    const localConcat = scanSourceForAuthFlowFindings(
+      `export async function search(sb: any, term: string, raw: string) {
+  const concat = pgrstQuote(term) + raw;
+  return sb.from("users").select("id").or(\`full_name.ilike.%\${concat}%\`);
+}`,
+      "src/repositories/users.ts",
+    );
+    expect(localConcat.filter((f) => f.code === "VRD-A212")).toHaveLength(1);
+  });
+
+  it("tracks cross-file exported rate-limit and PostgREST quoting helpers only when imported and called", () => {
+    const dir = createTempDir();
+    mkdirSync(path.join(dir, "supabase", "functions", "_shared"), { recursive: true });
+    mkdirSync(path.join(dir, "supabase", "functions", "auth-start"), { recursive: true });
+    mkdirSync(path.join(dir, "supabase", "functions", "login"), { recursive: true });
+    mkdirSync(path.join(dir, "src", "repositories"), { recursive: true });
+
+    writeFileSync(
+      path.join(dir, "supabase", "functions", "_shared", "helpers.ts"),
+      `export async function enforceTenantQuota(admin: any, tenantId: string) {
+  const { data } = await admin.rpc("check_rate_limit_key", { p_key: tenantId });
+  if (data !== true) return new Response("Too many requests", { status: 429 });
+  return null;
+}
+
+export function quoteFilterValue(raw: string): string {
+  return raw.replace(/[\\\\,"()]/g, "\\\\$&");
+}
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(dir, "supabase", "functions", "auth-start", "index.ts"),
+      `import { enforceTenantQuota } from "../_shared/helpers.ts";
+Deno.serve(async (req) => {
+  const limited = await enforceTenantQuota(admin, req.headers.get("x-tenant") ?? "");
+  if (limited) return limited;
+  return Response.json({ ok: true });
+});
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(dir, "supabase", "functions", "login", "index.ts"),
+      `import { enforceTenantQuota } from "../_shared/helpers.ts";
+Deno.serve(async () => {
+  return Response.json({ ok: true });
+});
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(dir, "src", "repositories", "search.ts"),
+      `import { quoteFilterValue } from "../../supabase/functions/_shared/helpers.ts";
+export async function searchUsers(sb: any, term: string) {
+  const q = quoteFilterValue(term);
+  return sb.from("users").select("id").or(\`name.ilike.%\${q}%\`);
+}
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(dir, "src", "repositories", "search-unimported.ts"),
+      `export async function searchUsers(sb: any, term: string) {
+  const q = quoteFilterValue(term);
+  return sb.from("users").select("id").or(\`name.ilike.%\${q}%\`);
+}
+`,
+      "utf8",
+    );
+
+    const findings = scanAuthFlowInDir(dir);
+    expect(findings.filter((f) => f.span.file.includes("auth-start"))).toEqual([]);
+    expect(findings.some((f) => f.code === "VRD-A204" && f.span.file.includes("login"))).toBe(true);
+    expect(findings.filter((f) => f.span.file.endsWith("search.ts"))).toEqual([]);
+    expect(findings.some((f) => f.code === "VRD-A212" && f.span.file.includes("search-unimported.ts"))).toBe(true);
+  });
+
+  it("flags unthrottled payment action branch inside multi-action Edge Function (VRD-A213)", () => {
+    const partialRateLimit = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  const { action, id } = await req.json();
+  switch (action) {
+    case "ping": {
+      await checkRateLimit(req);
+      return Response.json({ ok: true });
+    }
+    case "refund": {
+      await stripe.refunds.create({ charge: id }, { idempotencyKey: id });
+      return Response.json({ ok: true });
+    }
+  }
+  return Response.json({ ok: false });
+});`,
+      "supabase/functions/billing/index.ts",
+    );
+    const a213 = partialRateLimit.filter((f) => f.code === "VRD-A213");
+    expect(a213).toHaveLength(1);
+    expect(a213[0]?.message).toContain("refund");
+
+    const topLevelRateLimit = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  await checkRateLimit(req);
+  const { action, id } = await req.json();
+  switch (action) {
+    case "ping":
+      return Response.json({ ok: true });
+    case "refund":
+      await stripe.refunds.create({ charge: id }, { idempotencyKey: id });
+      return Response.json({ ok: true });
+  }
+  return Response.json({ ok: false });
+});`,
+      "supabase/functions/billing/index.ts",
+    );
+    expect(topLevelRateLimit.filter((f) => f.code === "VRD-A213")).toEqual([]);
+  });
+
+  it("allows safe numeric and calendar expressions in PostgREST .or()/.filter() while still flagging unsafe concat or let (VRD-A212)", () => {
+    const calendarSafe = scanSourceForAuthFlowFindings(
+      `export async function monthly(sb: any, now: Date, limit: string) {
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const padded = String(month).padStart(2, "0");
+  const nextYear = year + 1;
+  return sb.from("events").select("id").or(\`year.eq.\${year},month.eq.\${padded},next.eq.\${nextYear},lim.lt.\${Number(limit)},fl.eq.\${Math.floor(month)}\`);
+}`,
+      "src/hooks/useMonthly.ts",
+    );
+    expect(calendarSafe.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const inlineCalendar = scanSourceForAuthFlowFindings(
+      `export async function monthly(sb: any, now: Date) {
+  return sb.from("events").select("id").or(\`year.eq.\${now.getFullYear()},month.eq.\${now.getMonth() + 1}\`);
+}`,
+      "src/hooks/useMonthly.ts",
+    );
+    expect(inlineCalendar.filter((f) => f.code === "VRD-A212")).toEqual([]);
+
+    const unsafeConcat = scanSourceForAuthFlowFindings(
+      `export async function monthly(sb: any, now: Date, raw: string) {
+  const year = now.getFullYear();
+  return sb.from("events").select("id").or(\`year.eq.\${year + raw}\`);
+}`,
+      "src/hooks/useMonthly.ts",
+    );
+    expect(unsafeConcat.filter((f) => f.code === "VRD-A212")).toHaveLength(1);
+
+    const letYear = scanSourceForAuthFlowFindings(
+      `export async function monthly(sb: any, now: Date) {
+  let year = now.getFullYear();
+  return sb.from("events").select("id").or(\`year.eq.\${year}\`);
+}`,
+      "src/hooks/useMonthly.ts",
+    );
+    expect(letYear.filter((f) => f.code === "VRD-A212")).toHaveLength(1);
+  });
+
+  it("detects in-memory serverless rate limiters, Origin/Referer auth bypass, query-string secrets, state-changing GET, and sync SSRF bypass", () => {
+    const inMem = scanSourceForAuthFlowFindings(
+      `const rateLimitMap = new Map<string, number>();
+Deno.serve(async (req) => {
+  return Response.json({ size: rateLimitMap.size });
+});`,
+      "supabase/functions/portal/index.ts",
+    );
+    expect(inMem.some((f) => f.code === "VRD-A204" && f.subcode === "in_memory_serverless_rate_limit")).toBe(true);
+
+    const durable = scanSourceForAuthFlowFindings(
+      `const rateLimitMap = new Map<string, number>();
+Deno.serve(async (req) => {
+  await admin.rpc("check_rate_limit_key", { p_key: "k" });
+  return Response.json({ size: rateLimitMap.size });
+});`,
+      "supabase/functions/portal/index.ts",
+    );
+    expect(durable.filter((f) => f.subcode === "in_memory_serverless_rate_limit")).toEqual([]);
+
+    const originBypass = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  const origin = req.headers.get("origin") ?? "";
+  const isAuthorized = origin === "https://app.example.com";
+  if (!isAuthorized) return new Response("denied", { status: 403 });
+  return Response.json({ ok: true });
+});`,
+      "supabase/functions/img-proxy/index.ts",
+    );
+    expect(originBypass.some((f) => f.code === "VRD-A206" && f.subcode === "origin_referer_auth" && f.risk === "high")).toBe(true);
+
+    const corsOnly = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  const origin = req.headers.get("origin") ?? "";
+  return Response.json({ ok: true }, { headers: { "Access-Control-Allow-Origin": origin } });
+});`,
+      "supabase/functions/public/index.ts",
+    );
+    expect(corsOnly.filter((f) => f.subcode === "origin_referer_auth")).toEqual([]);
+
+    const qsSecret = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  const secret = url.searchParams.get("webhook_secret");
+  return Response.json({ ok: Boolean(secret) });
+});`,
+      "supabase/functions/partner-webhook/index.ts",
+    );
+    expect(qsSecret.some((f) => f.code === "VRD-A206" && f.subcode === "query_string_secret" && f.risk === "high")).toBe(true);
+
+    const oauthCode = scanSourceForAuthFlowFindings(
+      `Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  const code = url.searchParams.get("code");
+  const state = url.searchParams.get("state");
+  return Response.json({ code, state });
+});`,
+      "supabase/functions/oauth-callback/index.ts",
+    );
+    expect(oauthCode.filter((f) => f.subcode === "query_string_secret")).toEqual([]);
+
+    const mutatingGet = scanSourceForAuthFlowFindings(
+      `export async function GET(req: Request) {
+  await supabase.from("subscribers").update({ opted_out: true }).eq("id", "1");
+  return new Response("unsubscribed");
+}`,
+      "src/app/api/unsubscribe/route.ts",
+    );
+    expect(mutatingGet.some((f) => f.code === "VRD-A212" && f.subcode === "state_changing_get")).toBe(true);
+
+    const auditLogGet = scanSourceForAuthFlowFindings(
+      `export async function GET(req: Request) {
+  await supabase.from("audit_logs").insert({ event: "view" });
+  return new Response("ok");
+}`,
+      "src/app/api/status/route.ts",
+    );
+    expect(auditLogGet.filter((f) => f.subcode === "state_changing_get")).toEqual([]);
+
+    const syncSsrf = scanSourceForAuthFlowFindings(
+      `async function validateSafeUrlWithDns(url: string) {
+  const ips = await Deno.resolveDns(new URL(url).hostname, "A");
+  if (ips.length === 0) return false;
+  return true;
+}
+export async function scrape(targetUrl: string) {
+  if (!isSafeUrl(targetUrl)) throw new Error("blocked");
+  return fetch(targetUrl, { redirect: "manual" });
+}`,
+      "supabase/functions/scrape/index.ts",
+    );
+    expect(syncSsrf.some((f) => f.code === "VRD-A210" && f.subcode === "ssrf_sync_bypass" && f.risk === "high")).toBe(true);
+
+    const dnsSsrfOk = scanSourceForAuthFlowFindings(
+      `async function validateSafeUrlWithDns(url: string) {
+  const ips = await Deno.resolveDns(new URL(url).hostname, "A");
+  if (ips.length === 0) return false;
+  return true;
+}
+export async function scrape(targetUrl: string) {
+  if (!await validateSafeUrlWithDns(targetUrl)) throw new Error("blocked");
+  return fetch(targetUrl, { redirect: "manual" });
+}`,
+      "supabase/functions/scrape/index.ts",
+    );
+    expect(dnsSsrfOk.filter((f) => f.subcode === "ssrf_sync_bypass")).toEqual([]);
+  });
+
+  it("flags NaN numeric guard bypasses (VRD-A210) and PII/secret writes to server logs (VRD-A214)", () => {
+    const nanBypass = scanSourceForAuthFlowFindings(
+      `export async function adjust(req: Request) {
+  const { raw } = await req.json();
+  const amount = Number(raw);
+  if (amount <= 0) return new Response("bad", { status: 400 });
+  return Response.json({ amount });
+}`,
+      "src/app/api/wallet/route.ts",
+    );
+    expect(nanBypass.some((f) => f.code === "VRD-A210" && f.subcode === "nan_guard_bypass")).toBe(true);
+
+    const nanInline = scanSourceForAuthFlowFindings(
+      `export async function adjust(raw: string) {
+  if (parseFloat(raw) < 0) return false;
+  return true;
+}`,
+      "src/app/api/wallet/route.ts",
+    );
+    expect(nanInline.some((f) => f.code === "VRD-A210" && f.subcode === "nan_guard_bypass")).toBe(true);
+
+    const nanSafe = scanSourceForAuthFlowFindings(
+      `export async function adjust(raw: string) {
+  const amount = Number(raw);
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  return true;
+}`,
+      "src/app/api/wallet/route.ts",
+    );
+    expect(nanSafe.filter((f) => f.subcode === "nan_guard_bypass")).toEqual([]);
+
+    const logPiiProp = scanSourceForAuthFlowFindings(
+      `export function handle(user: { email: string; emailVerified: boolean }) {
+  console.log("updating user", user.email);
+  console.log("verified", user.emailVerified);
+}`,
+      "src/app/api/admin/route.ts",
+    );
+    expect(logPiiProp.filter((f) => f.code === "VRD-A214")).toHaveLength(1);
+    expect(logPiiProp.find((f) => f.code === "VRD-A214")).toMatchObject({
+      risk: "medium",
+      subcode: "pii_in_logs",
+    });
+
+    const logPiiTpl = scanSourceForAuthFlowFindings(
+      `export function handle(userEmail: string) {
+  logger.info(\`sending reset to \${userEmail}\`);
+}`,
+      "src/app/api/admin/route.ts",
+    );
+    expect(logPiiTpl.some((f) => f.code === "VRD-A214" && f.subcode === "pii_in_logs")).toBe(true);
+
+    const logSecret = scanSourceForAuthFlowFindings(
+      `export function handle(apiKey: string) {
+  console.error("auth failed", apiKey);
+}`,
+      "src/app/api/admin/route.ts",
+    );
+    expect(logSecret.some((f) => f.code === "VRD-A214" && f.subcode === "secret_in_logs" && f.risk === "high")).toBe(true);
+
+    const logClean = scanSourceForAuthFlowFindings(
+      `export function handle(user: { email: string }, apiKey: string) {
+  console.log("invalid email format");
+  console.log("redacted", redact(user.email));
+  console.log("hasKey", Boolean(apiKey));
+  // verdict-ignore VRD-A214: local diagnostic trace
+  console.log("debug", user.email);
+}`,
+      "src/app/api/admin/route.ts",
+    );
+    expect(logClean.filter((f) => f.code === "VRD-A214")).toEqual([]);
   });
 });

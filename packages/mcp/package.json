@@ -1,6 +1,6 @@
 {
   "name": "@verdict-lang/mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "MCP stdio server exposing Verdict verification, codegen, spec-lock, diagnostics, and examples to AI coding agents.",
   "license": "Apache-2.0",
   "type": "module",

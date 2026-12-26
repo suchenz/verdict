@@ -143,8 +143,8 @@ function blankSingleQuotedLiterals(input: string): string {
   return out;
 }
 
-function splitTopLevelSqlStatements(blanked: string): Array<{ start: number; text: string }> {
-  const stmts: Array<{ start: number; text: string }> = [];
+function splitTopLevelSqlStatements(blanked: string): Array<{ start: number; end: number; text: string }> {
+  const stmts: Array<{ start: number; end: number; text: string }> = [];
   let inSingle = false;
   let inDouble = false;
   let segStart = 0;
@@ -155,7 +155,7 @@ function splitTopLevelSqlStatements(blanked: string): Array<{ start: number; tex
     let e = endIdx;
     while (e > s && /\s/.test(blanked[e - 1]!)) e -= 1;
     if (e > s) {
-      stmts.push({ start: s, text: blanked.slice(s, e) });
+      stmts.push({ start: s, end: endIdx, text: blanked.slice(s, e) });
     }
   };
 
@@ -205,21 +205,30 @@ function splitSchemaAndName(raw: string): { schema: string; name: string } {
   };
 }
 
-const MULTI_WORD_SQL_TYPE_STARTS = new Set<string>([
-  "double",
-  "character",
-  "bit",
-  "timestamp",
-  "time",
-  "interval",
-  "national",
-  "varying",
-  "precision",
-  "long",
-  "unsigned",
-  "signed",
-  "setof",
-]);
+function isMultiWordSqlTypeStart(firstLower: string, secondLower: string | undefined): boolean {
+  if (secondLower === undefined) return false;
+  if (secondLower === "array") return true;
+  switch (firstLower) {
+    case "double":
+      return secondLower === "precision";
+    case "character":
+    case "bit":
+      return secondLower === "varying";
+    case "timestamp":
+    case "time":
+      return secondLower === "with" || secondLower === "without";
+    case "national":
+      return secondLower === "character" || secondLower === "char";
+    case "setof":
+    case "unsigned":
+    case "signed":
+    case "long":
+    case "varying":
+      return true;
+    default:
+      return false;
+  }
+}
 
 function normalizeSqlTypeToken(rawType: string): string {
   let t = rawType
@@ -229,9 +238,13 @@ function normalizeSqlTypeToken(rawType: string): string {
     .toLowerCase();
   t = t.replace(/^[a-z_][a-z0-9_]*\./, "");
   t = t.replace(/\s*\([^)]*\)/g, "").trim();
-  const arraySuffix = t.endsWith("[]") ? "[]" : "";
-  if (arraySuffix) {
+  let arraySuffix = "";
+  if (t.endsWith("[]")) {
+    arraySuffix = "[]";
     t = t.slice(0, -2).trim();
+  } else if (/\s+array$/.test(t)) {
+    arraySuffix = "[]";
+    t = t.replace(/\s+array$/, "").trim();
   }
   switch (t) {
     case "int4":
@@ -254,6 +267,43 @@ function normalizeSqlTypeToken(rawType: string): string {
     case "bool":
     case "boolean":
       t = "boolean";
+      break;
+    case "timestamptz":
+    case "timestamp with time zone":
+      t = "timestamptz";
+      break;
+    case "timestamp":
+    case "timestamp without time zone":
+      t = "timestamp";
+      break;
+    case "timetz":
+    case "time with time zone":
+      t = "timetz";
+      break;
+    case "time":
+    case "time without time zone":
+      t = "time";
+      break;
+    case "float8":
+    case "double precision":
+      t = "double precision";
+      break;
+    case "float4":
+    case "real":
+      t = "real";
+      break;
+    case "decimal":
+    case "numeric":
+      t = "numeric";
+      break;
+    case "char":
+    case "character":
+    case "bpchar":
+      t = "character";
+      break;
+    case "varbit":
+    case "bit varying":
+      t = "bit varying";
       break;
     default:
       break;
@@ -283,7 +333,8 @@ function normalizeFunctionArgSignature(rawArgs: string): string {
     let typeRaw = p;
     if (tokens.length >= 2) {
       const firstLower = tokens[0]!.replace(/["`]/g, "").toLowerCase();
-      if (!MULTI_WORD_SQL_TYPE_STARTS.has(firstLower)) {
+      const secondLower = tokens[1]!.replace(/["`]/g, "").replace(/\([^)]*\)/g, "").toLowerCase();
+      if (!isMultiWordSqlTypeStart(firstLower, secondLower)) {
         typeRaw = tokens.slice(1).join(" ");
       }
     }
@@ -302,6 +353,610 @@ function extractParenArgSignature(text: string, openIdx: number): string | undef
   return normalizeFunctionArgSignature(text.slice(openIdx + 1, closeIdx));
 }
 
+const STATIC_DO_ALLOWED_STMT_RE = /^(?:REVOKE|GRANT|ALTER\s+FUNCTION|DROP\s+FUNCTION)\b/i;
+
+function extractDollarQuotedBody(rawStmt: string): string | undefined {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < rawStmt.length; i += 1) {
+    const ch = rawStmt[i]!;
+    if (inSingle) {
+      if (ch === "'" && rawStmt[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    const tag = matchDollarQuoteTag(rawStmt, i);
+    if (tag !== undefined) {
+      const closeIdx = rawStmt.indexOf(tag, i + tag.length);
+      if (closeIdx === -1) return undefined;
+      return rawStmt.slice(i + tag.length, closeIdx);
+    }
+  }
+  return undefined;
+}
+
+function parseSqlStringLiteralArray(raw: string): string[] | undefined {
+  const items = splitTopLevelCommas(raw.trim());
+  if (items.length === 0) return [];
+  const out: string[] = [];
+  for (const item of items) {
+    const t = item.trim();
+    const m = /^'((?:''|[^'])*)'$/.exec(t);
+    if (m === null) return undefined;
+    out.push(m[1]!.replaceAll("''", "'"));
+  }
+  return out;
+}
+
+function extractInlineArrayLiteral(text: string, startIdx: number): { values: string[]; endIdx: number } | undefined {
+  const arrMatch = /^\s*ARRAY\s*\[/i.exec(text.slice(startIdx));
+  if (arrMatch === null) return undefined;
+  let i = startIdx + arrMatch[0].length;
+  let inSingle = false;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (inSingle) {
+      if (ch === "'" && text[i + 1] === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      const inner = text.slice(startIdx + arrMatch[0].length, i);
+      const values = parseSqlStringLiteralArray(inner);
+      if (values === undefined) return undefined;
+      return { values, endIdx: i + 1 };
+    }
+    i += 1;
+  }
+  return undefined;
+}
+
+type StaticFormatArg =
+  | { kind: "lit"; value: string }
+  | { kind: "ident"; name: string }
+  | { kind: "dynamic" };
+
+function parseSqlFormatCall(
+  text: string,
+  openParenIdx: number,
+): { template: string; args: StaticFormatArg[]; closeParenIdx: number } | undefined {
+  const closeIdx = findMatchingParen(text, openParenIdx);
+  if (closeIdx === -1) return undefined;
+  const parts = splitTopLevelCommas(text.slice(openParenIdx + 1, closeIdx));
+  if (parts.length === 0) return undefined;
+  const tplMatch = /^'((?:''|[^'])*)'$/.exec(parts[0]!.trim());
+  if (tplMatch === null) return undefined;
+  const template = tplMatch[1]!.replaceAll("''", "'");
+  const args: StaticFormatArg[] = [];
+  for (let i = 1; i < parts.length; i += 1) {
+    const arg = parts[i]!.trim();
+    const litMatch = /^'((?:''|[^'])*)'$/.exec(arg);
+    if (litMatch !== null) {
+      args.push({ kind: "lit", value: litMatch[1]!.replaceAll("''", "'") });
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg)) {
+      args.push({ kind: "ident", name: arg });
+    } else {
+      args.push({ kind: "dynamic" });
+    }
+  }
+  return { template, args, closeParenIdx: closeIdx };
+}
+
+function applyStaticSqlFormat(template: string, resolvedArgs: string[]): string | undefined {
+  let out = "";
+  let nextArgIdx = 0;
+  let i = 0;
+  while (i < template.length) {
+    const ch = template[i]!;
+    if (ch !== "%") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (template[i + 1] === "%") {
+      out += "%";
+      i += 2;
+      continue;
+    }
+    const specMatch = /^%(?:(\d+)\$)?([sIL])/.exec(template.slice(i));
+    if (specMatch === null) {
+      return undefined;
+    }
+    const pos = specMatch[1] !== undefined ? Number.parseInt(specMatch[1], 10) - 1 : nextArgIdx;
+    if (specMatch[1] === undefined) {
+      nextArgIdx += 1;
+    }
+    const val = resolvedArgs[pos];
+    if (val === undefined) {
+      return undefined;
+    }
+    if (specMatch[2] === "L") {
+      out += `'${val.replaceAll("'", "''")}'`;
+    } else {
+      out += val;
+    }
+    i += specMatch[0].length;
+  }
+  return out.trim().replace(/;\s*$/, "");
+}
+
+function expandStaticDoBlockStatements(doBody: string): string[] {
+  const results: string[] = [];
+  const arrayVars = new Map<string, string[]>();
+
+  // 1. Parse literal string array declarations (e.g. fn_list text[] := ARRAY['a(uuid)', 'b()'];)
+  const declRe =
+    /\b([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:[a-zA-Z_][a-zA-Z0-9_]*(?:\s*\[\s*\])?\s*)?(?::=|=)\s*(?=ARRAY\s*\[)/gi;
+  let declMatch: RegExpExecArray | null;
+  while ((declMatch = declRe.exec(doBody)) !== null) {
+    const varName = declMatch[1]!.toLowerCase();
+    const arrStart = declMatch.index + declMatch[0].length;
+    const parsedArr = extractInlineArrayLiteral(doBody, arrStart);
+    if (parsedArr !== undefined) {
+      arrayVars.set(varName, parsedArr.values);
+    }
+  }
+
+  // 2. Expand static FOREACH <var> IN ARRAY <ARRAY[...]|var> LOOP <body> END LOOP blocks
+  const consumedRanges: Array<[number, number]> = [];
+  const foreachRe =
+    /\bFOREACH\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+IN\s+ARRAY\s+/gi;
+  let foreachMatch: RegExpExecArray | null;
+  while ((foreachMatch = foreachRe.exec(doBody)) !== null) {
+    const loopVar = foreachMatch[1]!.toLowerCase();
+    const srcStart = foreachMatch.index + foreachMatch[0].length;
+    let elements: string[] | undefined;
+    let afterSrc = srcStart;
+
+    const inlineArr = extractInlineArrayLiteral(doBody, srcStart);
+    if (inlineArr !== undefined) {
+      elements = inlineArr.values;
+      afterSrc = inlineArr.endIdx;
+    } else {
+      const varRefMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)/.exec(doBody.slice(srcStart));
+      if (varRefMatch !== null) {
+        elements = arrayVars.get(varRefMatch[1]!.toLowerCase());
+        afterSrc = srcStart + varRefMatch[0].length;
+      }
+    }
+
+    const afterCast = doBody.slice(afterSrc).replace(/^\s*::\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\[\s*\]/i, "");
+    const castLen = doBody.length - afterSrc - afterCast.length;
+    const loopKwMatch = /^\s*LOOP\b/i.exec(afterCast);
+    if (loopKwMatch === null) continue;
+    const bodyStart = afterSrc + castLen + loopKwMatch[0].length;
+    const noStringsTail = blankSingleQuotedLiterals(doBody.slice(bodyStart));
+    const endLoopMatch = /\bEND\s+LOOP\b/i.exec(noStringsTail);
+    if (endLoopMatch === null) continue;
+    const bodyEnd = bodyStart + endLoopMatch.index;
+    const fullEnd = bodyEnd + endLoopMatch[0].length;
+    consumedRanges.push([foreachMatch.index, fullEnd]);
+    foreachRe.lastIndex = fullEnd;
+
+    if (elements === undefined || elements.length === 0) continue;
+    const loopBody = doBody.slice(bodyStart, bodyEnd);
+    const execFmtRe = /\bEXECUTE\s+format\s*\(/gi;
+    let fmtMatch: RegExpExecArray | null;
+    while ((fmtMatch = execFmtRe.exec(loopBody)) !== null) {
+      const openIdx = fmtMatch.index + fmtMatch[0].length - 1;
+      const parsedFmt = parseSqlFormatCall(loopBody, openIdx);
+      if (parsedFmt === undefined) continue;
+      execFmtRe.lastIndex = parsedFmt.closeParenIdx + 1;
+      if (!STATIC_DO_ALLOWED_STMT_RE.test(parsedFmt.template.trim())) continue;
+      const canResolve = parsedFmt.args.every(
+        (a) => a.kind === "lit" || (a.kind === "ident" && a.name.toLowerCase() === loopVar),
+      );
+      if (!canResolve) continue;
+      for (const el of elements) {
+        const resolved = parsedFmt.args.map((a) => (a.kind === "lit" ? a.value : el));
+        const expanded = applyStaticSqlFormat(parsedFmt.template, resolved);
+        if (expanded !== undefined && STATIC_DO_ALLOWED_STMT_RE.test(expanded)) {
+          results.push(expanded);
+        }
+      }
+    }
+  }
+
+  const isConsumed = (idx: number): boolean =>
+    consumedRanges.some(([start, end]) => idx >= start && idx < end);
+
+  // 3. Outside FOREACH loops, expand static EXECUTE format('...', 'lit', ...) and EXECUTE '...'
+  const execFmtOuterRe = /\bEXECUTE\s+format\s*\(/gi;
+  let fmtOuterMatch: RegExpExecArray | null;
+  while ((fmtOuterMatch = execFmtOuterRe.exec(doBody)) !== null) {
+    if (isConsumed(fmtOuterMatch.index)) continue;
+    const openIdx = fmtOuterMatch.index + fmtOuterMatch[0].length - 1;
+    const parsedFmt = parseSqlFormatCall(doBody, openIdx);
+    if (parsedFmt === undefined) continue;
+    execFmtOuterRe.lastIndex = parsedFmt.closeParenIdx + 1;
+    if (!STATIC_DO_ALLOWED_STMT_RE.test(parsedFmt.template.trim())) continue;
+    if (!parsedFmt.args.every((a) => a.kind === "lit")) continue;
+    const resolved = parsedFmt.args.map((a) => (a as { kind: "lit"; value: string }).value);
+    const expanded = applyStaticSqlFormat(parsedFmt.template, resolved);
+    if (expanded !== undefined && STATIC_DO_ALLOWED_STMT_RE.test(expanded)) {
+      results.push(expanded);
+    }
+  }
+
+  const execLitRe = /\bEXECUTE\s+'((?:''|[^'])*)'/gi;
+  let execLitMatch: RegExpExecArray | null;
+  while ((execLitMatch = execLitRe.exec(doBody)) !== null) {
+    if (isConsumed(execLitMatch.index)) continue;
+    const inner = execLitMatch[1]!.replaceAll("''", "'").trim().replace(/;\s*$/, "");
+    if (STATIC_DO_ALLOWED_STMT_RE.test(inner)) {
+      results.push(inner);
+    }
+  }
+
+  // 4. Direct static REVOKE/GRANT/ALTER FUNCTION/DROP FUNCTION statements inside DO body
+  const noStringsBody = blankSingleQuotedLiterals(doBody);
+  const directStmts = splitTopLevelSqlStatements(noStringsBody);
+  for (const seg of directStmts) {
+    if (isConsumed(seg.start)) continue;
+    let raw = doBody.slice(seg.start, seg.start + seg.text.length).trim();
+    raw = raw.replace(/^(?:BEGIN\s+)+/i, "").trim();
+    if (/^EXECUTE\b/i.test(raw)) continue;
+    if (STATIC_DO_ALLOWED_STMT_RE.test(raw)) {
+      results.push(raw);
+    }
+  }
+
+  return results;
+}
+
+const STATIC_DO_POLICY_STMT_RE = /^(?:CREATE|DROP)\s+POLICY\b/i;
+
+function expandStaticDoPolicyStatements(doBody: string): {
+  created: string[];
+  dropped: string[];
+  consumedRanges: Array<[number, number]>;
+} {
+  const created: string[] = [];
+  const dropped: string[] = [];
+  const consumedRanges: Array<[number, number]> = [];
+  const arrayVars = new Map<string, string[]>();
+
+  const declRe =
+    /\b([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:[a-zA-Z_][a-zA-Z0-9_]*(?:\s*\[\s*\]\s*)?\s*)?(?::=|=)\s*(?=ARRAY\s*\[)/gi;
+  let declMatch: RegExpExecArray | null;
+  while ((declMatch = declRe.exec(doBody)) !== null) {
+    const varName = declMatch[1]!.toLowerCase();
+    const arrStart = declMatch.index + declMatch[0].length;
+    const parsedArr = extractInlineArrayLiteral(doBody, arrStart);
+    if (parsedArr !== undefined) {
+      arrayVars.set(varName, parsedArr.values);
+    }
+  }
+
+  const foreachRe = /\bFOREACH\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+IN\s+ARRAY\s+/gi;
+  let foreachMatch: RegExpExecArray | null;
+  while ((foreachMatch = foreachRe.exec(doBody)) !== null) {
+    const loopVar = foreachMatch[1]!.toLowerCase();
+    const srcStart = foreachMatch.index + foreachMatch[0].length;
+    let elements: string[] | undefined;
+    let afterSrc = srcStart;
+
+    const inlineArr = extractInlineArrayLiteral(doBody, srcStart);
+    if (inlineArr !== undefined) {
+      elements = inlineArr.values;
+      afterSrc = inlineArr.endIdx;
+    } else {
+      const varRefMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)/.exec(doBody.slice(srcStart));
+      if (varRefMatch !== null) {
+        elements = arrayVars.get(varRefMatch[1]!.toLowerCase());
+        afterSrc = srcStart + varRefMatch[0].length;
+      }
+    }
+
+    const afterCast = doBody.slice(afterSrc).replace(/^\s*::\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\[\s*\]/i, "");
+    const castLen = doBody.length - afterSrc - afterCast.length;
+    const loopKwMatch = /^\s*LOOP\b/i.exec(afterCast);
+    if (loopKwMatch === null) continue;
+    const bodyStart = afterSrc + castLen + loopKwMatch[0].length;
+    const noStringsTail = blankSingleQuotedLiterals(doBody.slice(bodyStart));
+    const endLoopMatch = /\bEND\s+LOOP\b/i.exec(noStringsTail);
+    if (endLoopMatch === null) continue;
+    const bodyEnd = bodyStart + endLoopMatch.index;
+    const fullEnd = bodyEnd + endLoopMatch[0].length;
+    foreachRe.lastIndex = fullEnd;
+
+    if (elements === undefined || elements.length === 0) continue;
+    const loopBody = doBody.slice(bodyStart, bodyEnd);
+    const execFmtRe = /\bEXECUTE\s+format\s*\(/gi;
+    let fmtMatch: RegExpExecArray | null;
+    let resolvedAnyInLoop = false;
+    while ((fmtMatch = execFmtRe.exec(loopBody)) !== null) {
+      const openIdx = fmtMatch.index + fmtMatch[0].length - 1;
+      const parsedFmt = parseSqlFormatCall(loopBody, openIdx);
+      if (parsedFmt === undefined) continue;
+      execFmtRe.lastIndex = parsedFmt.closeParenIdx + 1;
+      if (!STATIC_DO_POLICY_STMT_RE.test(parsedFmt.template.trim())) continue;
+      const canResolve = parsedFmt.args.every(
+        (a) => a.kind === "lit" || (a.kind === "ident" && a.name.toLowerCase() === loopVar),
+      );
+      if (!canResolve) continue;
+      resolvedAnyInLoop = true;
+      for (const el of elements) {
+        const resolved = parsedFmt.args.map((a) => (a.kind === "lit" ? a.value : el));
+        const expanded = applyStaticSqlFormat(parsedFmt.template, resolved);
+        if (expanded === undefined) continue;
+        if (/^CREATE\s+POLICY\b/i.test(expanded)) {
+          created.push(`${expanded};`);
+        } else if (/^DROP\s+POLICY\b/i.test(expanded)) {
+          dropped.push(`${expanded};`);
+        }
+      }
+    }
+    if (resolvedAnyInLoop) {
+      consumedRanges.push([foreachMatch.index, fullEnd]);
+    }
+  }
+
+  return { created, dropped, consumedRanges };
+}
+
+function parseCreatePolicyStmtText(
+  stmt: string,
+  policyLine: number,
+  sourcePath: string | undefined,
+  rlsHints: ImportedRlsHint[],
+): void {
+  const parsedPol = parsePolicyNameAndTable(stmt);
+  if (parsedPol === undefined) return;
+  const { policyName, tableName: rawTable } = parsedPol;
+  let cursor = parsedPol.endCursor;
+
+  const asMatch = /^\s*AS\s+(?:PERMISSIVE|RESTRICTIVE)\b/i.exec(stmt.slice(cursor));
+  if (asMatch !== null) cursor += asMatch[0].length;
+
+  const forMatch = /^\s*FOR\s+(SELECT|INSERT|UPDATE|DELETE|ALL)\b/i.exec(stmt.slice(cursor));
+  const forClause = forMatch !== null ? forMatch[1] : undefined;
+  if (forMatch !== null) cursor += forMatch[0].length;
+
+  const toMatch = /^\s*TO\s+((?:["`]?[a-zA-Z_][a-zA-Z0-9_]*["`]?)(?:\s*,\s*(?:["`]?[a-zA-Z_][a-zA-Z0-9_]*["`]?))*)\b/i.exec(
+    stmt.slice(cursor),
+  );
+  let roles: string[] | undefined;
+  if (toMatch !== null) {
+    roles = toMatch[1]!
+      .split(",")
+      .map((r) => r.trim().replace(/^["`]+|["`]+$/g, ""))
+      .filter((r) => r.length > 0);
+    cursor += toMatch[0].length;
+  }
+
+  const exprSlice = stmt.slice(cursor);
+  const firstExprMatch = /\b(USING|WITH\s+CHECK)\s*\(/i.exec(exprSlice);
+  if (firstExprMatch === null) return;
+
+  const exprParts: string[] = [];
+  const firstOpen = cursor + firstExprMatch.index + firstExprMatch[0].length - 1;
+  const firstClose = findMatchingParen(stmt, firstOpen);
+  if (firstClose === -1) return;
+  const firstKeyword = firstExprMatch[1]!.replace(/\s+/g, " ").toUpperCase();
+  exprParts.push(`${firstKeyword} (${stmt.slice(firstOpen + 1, firstClose)})`);
+
+  const tail = stmt.slice(firstClose + 1);
+  const secondExprMatch = /^\s*(WITH\s+CHECK)\s*\(/i.exec(tail);
+  if (secondExprMatch !== null) {
+    const secondOpen = firstClose + 1 + secondExprMatch[0].length - 1;
+    const secondClose = findMatchingParen(stmt, secondOpen);
+    if (secondClose !== -1) {
+      exprParts.push(`WITH CHECK (${stmt.slice(secondOpen + 1, secondClose)})`);
+    }
+  }
+
+  const actions = mapRlsAction(forClause);
+  const rawExpr = exprParts.join(" ").replace(/\s+/g, " ").trim();
+  for (const action of actions) {
+    rlsHints.push({
+      tableName: rawTable,
+      policyName,
+      action,
+      rawExpr,
+      ...(roles !== undefined && roles.length > 0 ? { roles } : {}),
+      ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+      line: policyLine,
+    });
+  }
+}
+
+const FN_HEAD_RE =
+  /^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)\s*\(/i;
+const ALTER_FN_HEAD_RE =
+  /^ALTER\s+FUNCTION\s+((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)(\s*\(|\s)/i;
+const DROP_FN_HEAD_RE =
+  /^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)(\s*\(|\s|$)/i;
+const GRANT_STMT_RE = /^GRANT\s+(.+?)\s+ON\s+(?:(TABLE|FUNCTION)\s+)?(.+?)\s+TO\s+(.+)$/is;
+const REVOKE_STMT_RE =
+  /^REVOKE\s+(?:GRANT\s+OPTION\s+FOR\s+)?(.+?)\s+ON\s+(?:(TABLE|FUNCTION)\s+)?(.+?)\s+FROM\s+(.+)$/is;
+
+function parseSingleFunctionOrPrivilegeStmt(
+  stmtText: string,
+  line: number,
+  seq: number,
+  sourcePath: string | undefined,
+  sqlFunctions: ImportedSqlFunction[],
+  sqlPrivilegeOps: ImportedSqlPrivilegeOp[],
+): void {
+  const m = FN_HEAD_RE.exec(stmtText);
+  if (m !== null) {
+    const { schema, name } = splitSchemaAndName(m[1]!);
+    if (name.length === 0) return;
+    const openIdx = m.index + m[0].length - 1;
+    const argSignature = extractParenArgSignature(stmtText, openIdx);
+    const noStrings = blankSingleQuotedLiterals(stmtText);
+    const securityDefiner = /\bSECURITY\s+DEFINER\b/i.test(noStrings);
+    const hasSearchPath = /\bSET\s+search_path\b/i.test(noStrings);
+    const returnsTrigger = /\bRETURNS\s+TRIGGER\b/i.test(noStrings);
+    sqlFunctions.push({
+      name,
+      schema,
+      ...(argSignature !== undefined ? { argSignature } : {}),
+      securityDefiner,
+      hasSearchPath,
+      ...(returnsTrigger ? { returnsTrigger: true } : {}),
+      action: "create",
+      ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+      line,
+      seq,
+    });
+    return;
+  }
+
+  const am = ALTER_FN_HEAD_RE.exec(stmtText);
+  if (am !== null) {
+    const { schema, name } = splitSchemaAndName(am[1]!);
+    if (name.length === 0) return;
+    const afterIdent = am[2]!;
+    const openIdx = afterIdent.endsWith("(") ? am.index + am[0].length - 1 : -1;
+    const argSignature = openIdx !== -1 ? extractParenArgSignature(stmtText, openIdx) : undefined;
+    const noStrings = blankSingleQuotedLiterals(stmtText);
+    const securityDefiner = /\bSECURITY\s+DEFINER\b/i.test(noStrings);
+    const securityInvoker = /\bSECURITY\s+INVOKER\b/i.test(noStrings);
+    const hasSearchPath = /\bSET\s+search_path\b/i.test(noStrings);
+    const resetSearchPath = /\bRESET\s+(?:search_path|ALL)\b/i.test(noStrings);
+    if (!securityDefiner && !securityInvoker && !hasSearchPath && !resetSearchPath) return;
+    sqlFunctions.push({
+      name,
+      schema,
+      ...(argSignature !== undefined ? { argSignature } : {}),
+      securityDefiner,
+      hasSearchPath,
+      ...(resetSearchPath ? { resetSearchPath: true } : {}),
+      ...(securityInvoker ? { securityInvoker: true } : {}),
+      action: "alter",
+      ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+      line,
+      seq,
+    });
+    return;
+  }
+
+  const dm = DROP_FN_HEAD_RE.exec(stmtText);
+  if (dm !== null) {
+    const { schema, name } = splitSchemaAndName(dm[1]!);
+    if (name.length === 0) return;
+    const afterIdent = dm[2]!;
+    const openIdx = afterIdent.endsWith("(") ? dm.index + dm[0].length - 1 : -1;
+    const argSignature = openIdx !== -1 ? extractParenArgSignature(stmtText, openIdx) : undefined;
+    sqlFunctions.push({
+      name,
+      schema,
+      ...(argSignature !== undefined ? { argSignature } : {}),
+      securityDefiner: false,
+      hasSearchPath: false,
+      action: "drop",
+      ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+      line,
+      seq,
+    });
+    return;
+  }
+
+  const gm = GRANT_STMT_RE.exec(stmtText);
+  const rm = gm === null ? REVOKE_STMT_RE.exec(stmtText) : null;
+  const pm = gm ?? rm;
+  if (pm === null) return;
+
+  const kind: "grant" | "revoke" = gm !== null ? "grant" : "revoke";
+  const privsRaw = pm[1]!;
+  const explicitTargetKind = pm[2]?.toUpperCase();
+  const targetRaw = pm[3]!.trim();
+  const rolesRaw = pm[4]!;
+
+  if (explicitTargetKind === undefined && NON_TABLE_TARGET_RE.test(targetRaw)) {
+    return;
+  }
+
+  const targetKind: "table" | "function" =
+    explicitTargetKind === "FUNCTION" ? "function" : "table";
+
+  let targetName = "";
+  let targetSchema: string | undefined;
+  let targetArgSignature: string | undefined;
+  if (targetKind === "function") {
+    const parenIdx = targetRaw.indexOf("(");
+    const fnIdentRaw = (parenIdx === -1 ? targetRaw : targetRaw.slice(0, parenIdx)).trim();
+    const parsed = splitSchemaAndName(fnIdentRaw);
+    targetName = parsed.name;
+    targetSchema = parsed.schema;
+    if (parenIdx !== -1) {
+      targetArgSignature = extractParenArgSignature(targetRaw, parenIdx);
+    }
+  } else {
+    const singleTarget = targetRaw.replace(/\s+$/, "");
+    if (!/^(?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?$/.test(singleTarget)) {
+      return;
+    }
+    targetName = unquoteIdent(singleTarget);
+  }
+  if (targetName.length === 0) return;
+
+  const privEntries = parsePrivilegeList(privsRaw);
+  const roles = parseRoleList(rolesRaw);
+  if (privEntries.length === 0 || roles.length === 0) return;
+
+  const tableWidePrivs: string[] = [];
+  for (const entry of privEntries) {
+    if (entry.columns !== undefined && entry.columns.length > 0) {
+      sqlPrivilegeOps.push({
+        kind,
+        targetKind,
+        targetName,
+        ...(targetSchema !== undefined ? { targetSchema } : {}),
+        ...(targetArgSignature !== undefined ? { targetArgSignature } : {}),
+        privileges: [entry.privilege],
+        columns: entry.columns,
+        roles,
+        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+        line,
+        seq,
+      });
+    } else {
+      tableWidePrivs.push(entry.privilege);
+    }
+  }
+  if (tableWidePrivs.length > 0) {
+    sqlPrivilegeOps.push({
+      kind,
+      targetKind,
+      targetName,
+      ...(targetSchema !== undefined ? { targetSchema } : {}),
+      ...(targetArgSignature !== undefined ? { targetArgSignature } : {}),
+      privileges: tableWidePrivs,
+      roles,
+      ...(sourcePath !== undefined ? { source: sourcePath } : {}),
+      line,
+      seq,
+    });
+  }
+}
+
 function parseSqlFunctionsAndPrivilegeOps(
   blanked: string,
   clean: string,
@@ -309,173 +964,40 @@ function parseSqlFunctionsAndPrivilegeOps(
 ): { sqlFunctions: ImportedSqlFunction[]; sqlPrivilegeOps: ImportedSqlPrivilegeOp[] } {
   const sqlFunctions: ImportedSqlFunction[] = [];
   const sqlPrivilegeOps: ImportedSqlPrivilegeOp[] = [];
-  const fnHeadRe =
-    /^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)\s*\(/i;
-  const alterFnHeadRe =
-    /^ALTER\s+FUNCTION\s+((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)(\s*\(|\s)/i;
-  const dropFnHeadRe =
-    /^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?((?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?)(\s*\(|\s|$)/i;
-  const grantRe = /^GRANT\s+(.+?)\s+ON\s+(?:(TABLE|FUNCTION)\s+)?(.+?)\s+TO\s+(.+)$/is;
-  const revokeRe =
-    /^REVOKE\s+(?:GRANT\s+OPTION\s+FOR\s+)?(.+?)\s+ON\s+(?:(TABLE|FUNCTION)\s+)?(.+?)\s+FROM\s+(.+)$/is;
+  let nextSeq = 0;
 
   const stmts = splitTopLevelSqlStatements(blanked);
-  for (let stmtIdx = 0; stmtIdx < stmts.length; stmtIdx += 1) {
-    const stmt = stmts[stmtIdx]!;
+  for (const stmt of stmts) {
     const line = lineNumberAt(clean, stmt.start);
-
-    const m = fnHeadRe.exec(stmt.text);
-    if (m !== null) {
-      const { schema, name } = splitSchemaAndName(m[1]!);
-      if (name.length === 0) continue;
-      const openIdx = m.index + m[0].length - 1;
-      const argSignature = extractParenArgSignature(stmt.text, openIdx);
-      const noStrings = blankSingleQuotedLiterals(stmt.text);
-      const securityDefiner = /\bSECURITY\s+DEFINER\b/i.test(noStrings);
-      const hasSearchPath = /\bSET\s+search_path\b/i.test(noStrings);
-      const returnsTrigger = /\bRETURNS\s+TRIGGER\b/i.test(noStrings);
-      sqlFunctions.push({
-        name,
-        schema,
-        ...(argSignature !== undefined ? { argSignature } : {}),
-        securityDefiner,
-        hasSearchPath,
-        ...(returnsTrigger ? { returnsTrigger: true } : {}),
-        action: "create",
-        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-        line,
-        seq: stmtIdx,
-      });
-      continue;
-    }
-
-    const am = alterFnHeadRe.exec(stmt.text);
-    if (am !== null) {
-      const { schema, name } = splitSchemaAndName(am[1]!);
-      if (name.length === 0) continue;
-      const afterIdent = am[2]!;
-      const openIdx = afterIdent.endsWith("(") ? am.index + am[0].length - 1 : -1;
-      const argSignature = openIdx !== -1 ? extractParenArgSignature(stmt.text, openIdx) : undefined;
-      const noStrings = blankSingleQuotedLiterals(stmt.text);
-      const securityDefiner = /\bSECURITY\s+DEFINER\b/i.test(noStrings);
-      const securityInvoker = /\bSECURITY\s+INVOKER\b/i.test(noStrings);
-      const hasSearchPath = /\bSET\s+search_path\b/i.test(noStrings);
-      const resetSearchPath = /\bRESET\s+(?:search_path|ALL)\b/i.test(noStrings);
-      if (!securityDefiner && !securityInvoker && !hasSearchPath && !resetSearchPath) continue;
-      sqlFunctions.push({
-        name,
-        schema,
-        ...(argSignature !== undefined ? { argSignature } : {}),
-        securityDefiner,
-        hasSearchPath,
-        ...(resetSearchPath ? { resetSearchPath: true } : {}),
-        ...(securityInvoker ? { securityInvoker: true } : {}),
-        action: "alter",
-        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-        line,
-        seq: stmtIdx,
-      });
-      continue;
-    }
-
-    const dm = dropFnHeadRe.exec(stmt.text);
-    if (dm !== null) {
-      const { schema, name } = splitSchemaAndName(dm[1]!);
-      if (name.length === 0) continue;
-      const afterIdent = dm[2]!;
-      const openIdx = afterIdent.endsWith("(") ? dm.index + dm[0].length - 1 : -1;
-      const argSignature = openIdx !== -1 ? extractParenArgSignature(stmt.text, openIdx) : undefined;
-      sqlFunctions.push({
-        name,
-        schema,
-        ...(argSignature !== undefined ? { argSignature } : {}),
-        securityDefiner: false,
-        hasSearchPath: false,
-        action: "drop",
-        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-        line,
-        seq: stmtIdx,
-      });
-      continue;
-    }
-
-    const gm = grantRe.exec(stmt.text);
-    const rm = gm === null ? revokeRe.exec(stmt.text) : null;
-    const pm = gm ?? rm;
-    if (pm === null) continue;
-
-    const kind: "grant" | "revoke" = gm !== null ? "grant" : "revoke";
-    const privsRaw = pm[1]!;
-    const explicitTargetKind = pm[2]?.toUpperCase();
-    const targetRaw = pm[3]!.trim();
-    const rolesRaw = pm[4]!;
-
-    if (explicitTargetKind === undefined && NON_TABLE_TARGET_RE.test(targetRaw)) {
-      continue;
-    }
-
-    const targetKind: "table" | "function" =
-      explicitTargetKind === "FUNCTION" ? "function" : "table";
-
-    let targetName = "";
-    let targetSchema: string | undefined;
-    let targetArgSignature: string | undefined;
-    if (targetKind === "function") {
-      const parenIdx = targetRaw.indexOf("(");
-      const fnIdentRaw = (parenIdx === -1 ? targetRaw : targetRaw.slice(0, parenIdx)).trim();
-      const parsed = splitSchemaAndName(fnIdentRaw);
-      targetName = parsed.name;
-      targetSchema = parsed.schema;
-      if (parenIdx !== -1) {
-        targetArgSignature = extractParenArgSignature(targetRaw, parenIdx);
+    if (/^DO\b/i.test(stmt.text)) {
+      const rawStmt = clean.slice(stmt.start, stmt.end);
+      const doBody = extractDollarQuotedBody(rawStmt);
+      if (doBody !== undefined) {
+        const expanded = expandStaticDoBlockStatements(doBody);
+        for (const innerStmt of expanded) {
+          parseSingleFunctionOrPrivilegeStmt(
+            innerStmt,
+            line,
+            nextSeq,
+            sourcePath,
+            sqlFunctions,
+            sqlPrivilegeOps,
+          );
+          nextSeq += 1;
+        }
       }
-    } else {
-      const singleTarget = targetRaw.replace(/\s+$/, "");
-      if (!/^(?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?$/.test(singleTarget)) {
-        continue;
-      }
-      targetName = unquoteIdent(singleTarget);
+      continue;
     }
-    if (targetName.length === 0) continue;
 
-    const privEntries = parsePrivilegeList(privsRaw);
-    const roles = parseRoleList(rolesRaw);
-    if (privEntries.length === 0 || roles.length === 0) continue;
-
-    const tableWidePrivs: string[] = [];
-    for (const entry of privEntries) {
-      if (entry.columns !== undefined && entry.columns.length > 0) {
-        sqlPrivilegeOps.push({
-          kind,
-          targetKind,
-          targetName,
-          ...(targetSchema !== undefined ? { targetSchema } : {}),
-          ...(targetArgSignature !== undefined ? { targetArgSignature } : {}),
-          privileges: [entry.privilege],
-          columns: entry.columns,
-          roles,
-          ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-          line,
-          seq: stmtIdx,
-        });
-      } else {
-        tableWidePrivs.push(entry.privilege);
-      }
-    }
-    if (tableWidePrivs.length > 0) {
-      sqlPrivilegeOps.push({
-        kind,
-        targetKind,
-        targetName,
-        ...(targetSchema !== undefined ? { targetSchema } : {}),
-        ...(targetArgSignature !== undefined ? { targetArgSignature } : {}),
-        privileges: tableWidePrivs,
-        roles,
-        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-        line,
-        seq: stmtIdx,
-      });
-    }
+    parseSingleFunctionOrPrivilegeStmt(
+      stmt.text,
+      line,
+      nextSeq,
+      sourcePath,
+      sqlFunctions,
+      sqlPrivilegeOps,
+    );
+    nextSeq += 1;
   }
   return { sqlFunctions, sqlPrivilegeOps };
 }
@@ -1276,7 +1798,58 @@ export function importSqlDdl(sql: string, sourcePath?: string): AuditIR {
     }
   }
 
-  const noStringsForDrop = blankSingleQuotedLiterals(clean);
+  const blanked = blankDollarQuotedBlocks(clean);
+  const topStmtsForPolicy = splitTopLevelSqlStatements(blanked);
+  let cleanForPolicies = clean;
+  const expandedCreatedPolicies: Array<{ text: string; line: number }> = [];
+  const expandedDroppedPolicies: Array<{ text: string }> = [];
+  const maskChars = clean.split("");
+  let maskedAny = false;
+
+  for (const stmt of topStmtsForPolicy) {
+    if (!/^DO\b/i.test(stmt.text)) continue;
+    const rawStmt = clean.slice(stmt.start, stmt.end);
+    const tagIdx = rawStmt.indexOf("$");
+    if (tagIdx === -1) continue;
+    const doBody = extractDollarQuotedBody(rawStmt);
+    if (doBody === undefined) continue;
+    const bodyOffsetInClean = (() => {
+      const tag = matchDollarQuoteTag(clean, stmt.start + tagIdx);
+      return tag !== undefined ? stmt.start + tagIdx + tag.length : -1;
+    })();
+    if (bodyOffsetInClean === -1) continue;
+
+    const expanded = expandStaticDoPolicyStatements(doBody);
+    if (expanded.consumedRanges.length === 0) continue;
+    const doLine = lineNumberAt(clean, stmt.start);
+    for (const c of expanded.created) {
+      expandedCreatedPolicies.push({ text: c, line: doLine });
+    }
+    for (const d of expanded.dropped) {
+      expandedDroppedPolicies.push({ text: d });
+    }
+    for (const [rStart, rEnd] of expanded.consumedRanges) {
+      for (let k = bodyOffsetInClean + rStart; k < bodyOffsetInClean + rEnd && k < maskChars.length; k += 1) {
+        if (maskChars[k] !== "\n") {
+          maskChars[k] = " ";
+        }
+      }
+      maskedAny = true;
+    }
+  }
+  if (maskedAny) {
+    cleanForPolicies = maskChars.join("");
+  }
+
+  for (const d of expandedDroppedPolicies) {
+    const dropHead = /^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?/i.exec(d.text);
+    if (dropHead === null) continue;
+    const parsed = parsePolicyNameAndTable(d.text.slice(dropHead[0].length).replace(/;\s*$/, ""));
+    if (parsed === undefined) continue;
+    droppedRlsPolicies.push({ tableName: parsed.tableName, policyName: parsed.policyName });
+  }
+
+  const noStringsForDrop = blankSingleQuotedLiterals(cleanForPolicies);
   const dropPolRe = /\bDROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?/gi;
   let dropMatch: RegExpExecArray | null;
   while ((dropMatch = dropPolRe.exec(noStringsForDrop)) !== null) {
@@ -1285,14 +1858,14 @@ export function importSqlDdl(sql: string, sourcePath?: string): AuditIR {
     if (semiIdx === -1) continue;
     dropPolRe.lastIndex = semiIdx + 1;
 
-    const stmt = clean.slice(stmtStart, semiIdx);
+    const stmt = cleanForPolicies.slice(stmtStart, semiIdx);
     const parsed = parsePolicyNameAndTable(stmt);
     if (parsed === undefined) continue;
     droppedRlsPolicies.push({ tableName: parsed.tableName, policyName: parsed.policyName });
   }
   const dynDropPolRe = /\bEXECUTE\s+format\s*\(\s*'(DROP\s+POLICY\b(?:''|[^'])*)'/gi;
   let dynDropMatch: RegExpExecArray | null;
-  while ((dynDropMatch = dynDropPolRe.exec(clean)) !== null) {
+  while ((dynDropMatch = dynDropPolRe.exec(cleanForPolicies)) !== null) {
     const innerSql = dynDropMatch[1]!.replaceAll("''", "'");
     const dropHead = /^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?/i.exec(innerSql);
     if (dropHead === null) continue;
@@ -1304,16 +1877,27 @@ export function importSqlDdl(sql: string, sourcePath?: string): AuditIR {
     ir.droppedRlsPolicies = droppedRlsPolicies;
   }
 
+  for (const c of expandedCreatedPolicies) {
+    const createHead = /^CREATE\s+POLICY\b/i.exec(c.text);
+    if (createHead === null) continue;
+    parseCreatePolicyStmtText(
+      c.text.slice(createHead[0].length).replace(/;\s*$/, ""),
+      c.line,
+      sourcePath,
+      ir.rlsHints,
+    );
+  }
+
   const polStartRe = /\bCREATE\s+POLICY\b/gi;
   let polMatch: RegExpExecArray | null;
-  while ((polMatch = polStartRe.exec(clean)) !== null) {
+  while ((polMatch = polStartRe.exec(cleanForPolicies)) !== null) {
     const stmtStart = polMatch.index + polMatch[0].length;
     let semiIdx = -1;
     let inSingle = false;
     let inDouble = false;
-    for (let i = stmtStart; i < clean.length; i += 1) {
-      const ch = clean[i]!;
-      const next = clean[i + 1];
+    for (let i = stmtStart; i < cleanForPolicies.length; i += 1) {
+      const ch = cleanForPolicies[i]!;
+      const next = cleanForPolicies[i + 1];
       if (inSingle) {
         if (ch === "'" && next === "'") {
           i += 1;
@@ -1340,69 +1924,10 @@ export function importSqlDdl(sql: string, sourcePath?: string): AuditIR {
     }
     polStartRe.lastIndex = semiIdx + 1;
 
-    const stmt = clean.slice(stmtStart, semiIdx);
-    const parsedPol = parsePolicyNameAndTable(stmt);
-    if (parsedPol === undefined) continue;
-    const { policyName, tableName: rawTable } = parsedPol;
-    let cursor = parsedPol.endCursor;
-
-    const asMatch = /^\s*AS\s+(?:PERMISSIVE|RESTRICTIVE)\b/i.exec(stmt.slice(cursor));
-    if (asMatch !== null) cursor += asMatch[0].length;
-
-    const forMatch = /^\s*FOR\s+(SELECT|INSERT|UPDATE|DELETE|ALL)\b/i.exec(stmt.slice(cursor));
-    const forClause = forMatch !== null ? forMatch[1] : undefined;
-    if (forMatch !== null) cursor += forMatch[0].length;
-
-    const toMatch = /^\s*TO\s+((?:["`]?[a-zA-Z_][a-zA-Z0-9_]*["`]?)(?:\s*,\s*(?:["`]?[a-zA-Z_][a-zA-Z0-9_]*["`]?))*)\b/i.exec(
-      stmt.slice(cursor),
-    );
-    let roles: string[] | undefined;
-    if (toMatch !== null) {
-      roles = toMatch[1]!
-        .split(",")
-        .map((r) => r.trim().replace(/^["`]+|["`]+$/g, ""))
-        .filter((r) => r.length > 0);
-      cursor += toMatch[0].length;
-    }
-
-    const exprSlice = stmt.slice(cursor);
-    const firstExprMatch = /\b(USING|WITH\s+CHECK)\s*\(/i.exec(exprSlice);
-    if (firstExprMatch === null) continue;
-
-    const exprParts: string[] = [];
-    const firstOpen = cursor + firstExprMatch.index + firstExprMatch[0].length - 1;
-    const firstClose = findMatchingParen(stmt, firstOpen);
-    if (firstClose === -1) continue;
-    const firstKeyword = firstExprMatch[1]!.replace(/\s+/g, " ").toUpperCase();
-    exprParts.push(`${firstKeyword} (${stmt.slice(firstOpen + 1, firstClose)})`);
-
-    const tail = stmt.slice(firstClose + 1);
-    const secondExprMatch = /^\s*(WITH\s+CHECK)\s*\(/i.exec(tail);
-    if (secondExprMatch !== null) {
-      const secondOpen = firstClose + 1 + secondExprMatch[0].length - 1;
-      const secondClose = findMatchingParen(stmt, secondOpen);
-      if (secondClose !== -1) {
-        exprParts.push(`WITH CHECK (${stmt.slice(secondOpen + 1, secondClose)})`);
-      }
-    }
-
-    const actions = mapRlsAction(forClause);
-    const rawExpr = exprParts.join(" ").replace(/\s+/g, " ").trim();
-    const policyLine = lineNumberAt(clean, polMatch.index);
-    for (const action of actions) {
-      ir.rlsHints.push({
-        tableName: rawTable,
-        policyName,
-        action,
-        rawExpr,
-        ...(roles !== undefined && roles.length > 0 ? { roles } : {}),
-        ...(sourcePath !== undefined ? { source: sourcePath } : {}),
-        line: policyLine,
-      });
-    }
+    const stmt = cleanForPolicies.slice(stmtStart, semiIdx);
+    parseCreatePolicyStmtText(stmt, lineNumberAt(cleanForPolicies, polMatch.index), sourcePath, ir.rlsHints);
   }
 
-  const blanked = blankDollarQuotedBlocks(clean);
   const { sqlFunctions, sqlPrivilegeOps } = parseSqlFunctionsAndPrivilegeOps(
     blanked,
     clean,

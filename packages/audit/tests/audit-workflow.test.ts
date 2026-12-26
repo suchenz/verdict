@@ -684,4 +684,282 @@ export async function deleteCustomerData(customerId: string) {
       ),
     ).toBe(true);
   });
+
+  it("appends newly added SQL migrations (including function-only) on audit sync --discover, supports CLI --help, and marks policy locks with scope: policy", async () => {
+    const dir = createFixtureDir();
+    mkdirSync(path.join(dir, "supabase", "migrations"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "supabase", "migrations", "001_init.sql"),
+      `CREATE TABLE public.items (id uuid PRIMARY KEY, org_id uuid NOT NULL);\n`,
+      "utf8",
+    );
+
+    const init = await initAuditProject({ rootDir: dir });
+    const helpAudit = execFileSync(process.execPath, [CLI_PATH, "audit", "--help"], {
+      encoding: "utf8",
+    });
+    expect(helpAudit).toContain("verdict audit init");
+    const helpAuditCheck = execFileSync(process.execPath, [CLI_PATH, "audit", "check", "--help"], {
+      encoding: "utf8",
+    });
+    expect(helpAuditCheck).toContain("--discover-rpcs");
+    const helpCheck = execFileSync(process.execPath, [CLI_PATH, "check", "--help"], {
+      encoding: "utf8",
+    });
+    expect(helpCheck).toContain("verdict check");
+
+    execFileSync(process.execPath, [CLI_PATH, "audit", "lock", dir, "--solver", "builtin"], {
+      encoding: "utf8",
+    });
+    const policyLockRaw = JSON.parse(
+      readFileSync(path.join(dir, ".verdict", "policies.vrd.lock.json"), "utf8"),
+    ) as { scope?: string };
+    expect(policyLockRaw.scope).toBe("policy");
+
+    writeFileSync(
+      path.join(dir, "supabase", "migrations", "002_new_table.sql"),
+      `CREATE TABLE public.notes (id uuid PRIMARY KEY, org_id uuid NOT NULL);\n`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dir, "supabase", "migrations", "003_fn_only.sql"),
+      `CREATE OR REPLACE FUNCTION public.my_rpc(p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$ BEGIN PERFORM 1; END; $$;
+REVOKE EXECUTE ON FUNCTION public.my_rpc(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.my_rpc(uuid) TO authenticated;
+`,
+      "utf8",
+    );
+
+    const syncOut = execFileSync(
+      process.execPath,
+      [CLI_PATH, "audit", "sync", dir, "--discover", "--solver", "builtin"],
+      { encoding: "utf8" },
+    );
+    expect(syncOut).toContain("schemas added: 2");
+    const syncedManifest = parseAuditManifest(readFileSync(init.manifestPath, "utf8"));
+    const paths = syncedManifest.schemaSources.map((s) => s.path);
+    expect(paths).toContain("supabase/migrations/002_new_table.sql");
+    expect(paths).toContain("supabase/migrations/003_fn_only.sql");
+
+    const rpcSyncOut = execFileSync(
+      process.execPath,
+      [CLI_PATH, "audit", "sync", dir, "--discover", "--discover-rpcs", "--solver", "builtin"],
+      { encoding: "utf8" },
+    );
+    expect(rpcSyncOut).toContain("routes added: 1");
+    const rpcManifest = parseAuditManifest(readFileSync(init.manifestPath, "utf8"));
+    expect(rpcManifest.endpoints.some((e) => e.method === "POST" && e.route === "/rpc/my_rpc")).toBe(true);
+  }, 30_000);
+
+  it("supports --no-pending, skips VRD-A105 for methodAgnostic Edge Functions, sorts by risk, and emits SARIF security-severity", async () => {
+    const dir = createFixtureDir();
+    const init = await initAuditProject({ rootDir: dir });
+
+    const hidden = await runAuditCheck({
+      target: dir,
+      solver: "builtin",
+      hidePending: true,
+    });
+    expect(hidden.ok).toBe(true);
+    expect(hidden.coverage.pending).toBe(2);
+    expect(hidden.omittedPendingCount).toBe(2);
+    expect(hidden.auditDiagnostics.filter((d) => d.code === "VRD-A103")).toEqual([]);
+
+    const cliNoPending = execFileSync(
+      process.execPath,
+      [CLI_PATH, "audit", "check", dir, "--solver", "builtin", "--no-pending"],
+      { encoding: "utf8" },
+    );
+    expect(cliNoPending).toContain("pending endpoint reminder(s) omitted (--no-pending)");
+
+    const agnosticDrift = evaluateAuditDrift({
+      manifest: {
+        version: "1.0.0",
+        rootDir: ".",
+        specEntry: ".verdict/app.vrd",
+        schemaSources: [],
+        endpoints: [
+          {
+            verdictEndpoint: "postGetUsageQuota",
+            method: "POST",
+            route: "/functions/v1/get-usage-quota",
+            sourceFile: "supabase/functions/get-usage-quota/index.ts",
+            sourceSha256: "abc123",
+            status: "verified",
+          },
+        ],
+      },
+      manifestFile: ".verdict/audit.manifest.json",
+      declaredEndpoints: ["postGetUsageQuota"],
+      currentSourceHashes: new Map([
+        ["supabase/functions/get-usage-quota/index.ts", "abc123"],
+      ]),
+      currentSchemaHashes: new Map(),
+      discoveredRoutes: [
+        {
+          name: "getGetUsageQuota",
+          method: "GET",
+          route: "/functions/v1/get-usage-quota",
+          sourceFile: "supabase/functions/get-usage-quota/index.ts",
+          sourceLine: 1,
+          methodAgnostic: true,
+        },
+      ],
+    });
+    expect(agnosticDrift.diagnostics.filter((d) => d.code === "VRD-A105")).toEqual([]);
+
+    const mismatchDrift = evaluateAuditDrift({
+      manifest: {
+        version: "1.0.0",
+        rootDir: ".",
+        specEntry: ".verdict/app.vrd",
+        schemaSources: [],
+        endpoints: [
+          {
+            verdictEndpoint: "postGetUsageQuota",
+            method: "POST",
+            route: "/functions/v1/get-usage-quota",
+            sourceFile: "supabase/functions/get-usage-quota/index.ts",
+            sourceSha256: "abc123",
+            status: "verified",
+          },
+        ],
+      },
+      manifestFile: ".verdict/audit.manifest.json",
+      declaredEndpoints: ["postGetUsageQuota"],
+      currentSourceHashes: new Map([
+        ["supabase/functions/get-usage-quota/index.ts", "abc123"],
+      ]),
+      currentSchemaHashes: new Map(),
+      discoveredRoutes: [
+        {
+          name: "getGetUsageQuota",
+          method: "GET",
+          route: "/functions/v1/get-usage-quota",
+          sourceFile: "supabase/functions/get-usage-quota/index.ts",
+          sourceLine: 1,
+        },
+      ],
+    });
+    expect(mismatchDrift.diagnostics[0]?.message).toContain("Route HTTP method mismatch");
+
+    const mixedReport = {
+      ...hidden,
+      auditDiagnostics: [
+        {
+          code: "VRD-A103" as const,
+          severity: "warning" as const,
+          risk: "info" as const,
+          subcode: "pending_coverage",
+          category: "audit_drift" as const,
+          message: "pending item",
+          span: { file: "a.ts", startLine: 1, startCol: 1, endLine: 1, endCol: 1 },
+          fixHint: "model it",
+        },
+        {
+          code: "VRD-A206" as const,
+          severity: "warning" as const,
+          risk: "critical" as const,
+          subcode: "unauth_service_role",
+          category: "auth_flow" as const,
+          message: "critical unauth",
+          span: { file: "b.ts", startLine: 1, startCol: 1, endLine: 1, endCol: 1 },
+          fixHint: "enable jwt",
+        },
+      ],
+    };
+    const md = formatAuditReportMarkdown(mixedReport);
+    expect(md).toContain("| Severity | Risk | Code |");
+    expect(md.indexOf("critical unauth")).toBeLessThan(md.indexOf("pending item"));
+    const sarif = JSON.parse(formatAuditReportSarif(mixedReport)) as {
+      runs: Array<{ results: Array<{ properties?: Record<string, string> }> }>;
+    };
+    expect(sarif.runs[0]?.results[0]?.properties?.["security-severity"]).toBe("9.5");
+    expect(sarif.runs[0]?.results[0]?.properties?.["subcode"]).toBe("unauth_service_role");
+    expect(init.manifest.endpoints).toHaveLength(2);
+  }, 30_000);
+
+  it("supports glob --exclude patterns, tracks verificationSource (declared vs manual), and keeps shared snapshot scans accurate", async () => {
+    const dir = createFixtureDir();
+    mkdirSync(path.join(dir, "scripts"), { recursive: true });
+    mkdirSync(path.join(dir, "supabase", "migrations"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "scripts", "legacy_open.sql"),
+      `CREATE TABLE public.legacy_tbl (id uuid PRIMARY KEY, org_id uuid NOT NULL);
+CREATE POLICY "legacy_open" ON public.legacy_tbl FOR ALL TO authenticated USING (true);
+`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dir, "scripts", "extra.ts"),
+      `export function reg(app: any) { app.get("/scripts/ping", () => "pong"); }\n`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dir, "supabase", "migrations", "001_rpc.sql"),
+      `CREATE FUNCTION public.exposed_demo_rpc() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END; $$;
+`,
+      "utf8",
+    );
+
+    const init = await initAuditProject({ rootDir: dir, exclude: ["scripts/*.sql"] });
+    expect(init.manifest.schemaSources.some((s) => s.path.includes("legacy_open.sql"))).toBe(false);
+    expect(init.manifest.endpoints.some((e) => e.route === "/scripts/ping")).toBe(true);
+
+    const checked = await runAuditCheck({
+      target: dir,
+      solver: "builtin",
+      discover: true,
+      discoverRpcs: true,
+      authChecks: true,
+    });
+    expect(checked.auditDiagnostics.some((d) => d.code === "VRD-A208" && d.span.file.includes("legacy_open.sql"))).toBe(false);
+    expect(checked.newRoutes.some((r) => r.route === "/rpc/exposed_demo_rpc")).toBe(true);
+
+    const invoiceEp = init.manifest.endpoints.find((e) => e.route === "/invoices/:id")!.verdictEndpoint;
+    const chargeEp = init.manifest.endpoints.find((e) => e.route === "/billing/charge")!.verdictEndpoint;
+    writeFileSync(
+      path.join(dir, ".verdict", "app.vrd"),
+      `import "./models.vrd"
+import "./policies.vrd"
+
+@rate_limit(max: 60, per: "1m")
+endpoint GET ${invoiceEp}(actor: AuthUser, id: Id) -> { id: Id, amount: Int }
+  effects { db.read(Invoice) }
+  requires { actor.isActive }
+{
+  let inv = db.Invoice.get(id)
+  guard actor.role == "admin" || inv.ownerId == actor.id else deny(403)
+  return { id: inv.id, amount: inv.amount }
+}
+
+@rate_limit(max: 30, per: "1m")
+endpoint POST ${chargeEp}(actor: AuthUser, amount: Int) -> { charged: Bool }
+  effects { }
+  requires { actor.isActive && amount > 0 }
+{
+  return { charged: true }
+}
+`,
+      "utf8",
+    );
+
+    await syncAuditManifest({ target: dir, markDeclared: true, solver: "builtin" });
+    const afterDeclared = parseAuditManifest(readFileSync(init.manifestPath, "utf8"));
+    expect(afterDeclared.endpoints.find((e) => e.verdictEndpoint === invoiceEp)?.verificationSource).toBe("declared");
+
+    const declaredReport = await runAuditCheck({ target: dir, solver: "builtin" });
+    expect(declaredReport.coverage.declaredOnly).toBe(2);
+    expect(formatAuditReportMarkdown(declaredReport)).toContain("declared-only");
+
+    await syncAuditManifest({
+      target: dir,
+      endpoint: invoiceEp,
+      markVerified: true,
+      solver: "builtin",
+    });
+    const afterManual = parseAuditManifest(readFileSync(init.manifestPath, "utf8"));
+    expect(afterManual.endpoints.find((e) => e.verdictEndpoint === invoiceEp)?.verificationSource).toBe("manual");
+  }, 30_000);
 });

@@ -153,7 +153,7 @@ describe("@verdict-lang/mcp stdio server", () => {
     expect(w511Body.threat.length).toBeGreaterThan(0);
     expect(w511Body.fixPattern.length).toBeGreaterThan(0);
 
-    for (const code of ["VRD-A201", "VRD-A202", "VRD-A203", "VRD-A204", "VRD-A205", "VRD-A206", "VRD-A207", "VRD-A208", "VRD-A209", "VRD-A210", "VRD-A211", "VRD-A212", "VRD-A213"]) {
+    for (const code of ["VRD-A201", "VRD-A202", "VRD-A203", "VRD-A204", "VRD-A205", "VRD-A206", "VRD-A207", "VRD-A208", "VRD-A209", "VRD-A210", "VRD-A211", "VRD-A212", "VRD-A213", "VRD-A214"]) {
       const authRes = await client.callTool({
         name: "verdict_explain",
         arguments: { code },
@@ -260,7 +260,7 @@ describe("@verdict-lang/mcp stdio server", () => {
       provedClaims: unknown[];
     }>(res);
     expect(body.ok).toBe(true);
-    expect(body.version).toBe("0.8.0");
+    expect(body.version).toBe("0.8.1");
     expect(body.errorCount).toBe(0);
     expect(body.provedClaims.length).toBeGreaterThan(0);
   }, 30_000);
@@ -1110,5 +1110,121 @@ policy Project.read(actor, row) { actor.id == row.ownerId }
     }
     expect(existsSync(path.join(bundledRoot, "modular-saas", "models.vrd"))).toBe(true);
     expect(existsSync(path.join(bundledRoot, "modular-saas", "policies.vrd"))).toBe(true);
+  }, 30_000);
+
+  it("infers the entry file from a virtual files map when file and source are omitted, and errors clearly when ambiguous", async () => {
+    const files = {
+      "./models.vrd": `model Note {
+  id: Id
+  ownerId: Id
+  title: String
+}`,
+      "./policies.vrd": `import "./models.vrd"
+policy Note.read(actor, row) {
+  actor.isActive && actor.id == row.ownerId
+}`,
+      "./app.vrd": `import "./models.vrd"
+import "./policies.vrd"
+@rate_limit(max: 30, per: "1m")
+endpoint GET getNote(actor: AuthUser, id: Id) -> { id: Id, title: String }
+  effects { db.read(Note) }
+  requires { actor.isActive }
+{
+  let note = db.Note.get(id)
+  guard actor.id == note.ownerId else deny(403)
+  return { id: note.id, title: note.title }
+}`,
+    };
+
+    const checkRes = await client.callTool({
+      name: "verdict_check",
+      arguments: { files, solver: "builtin" },
+    });
+    expect(checkRes.isError).not.toBe(true);
+    const checkBody = parseToolJson<{ ok: boolean; file: string; errorCount: number }>(checkRes);
+    expect(checkBody.ok).toBe(true);
+    expect(checkBody.file).toBe("./app.vrd");
+    expect(checkBody.errorCount).toBe(0);
+
+    const lockRes = await client.callTool({
+      name: "verdict_lock",
+      arguments: { files, solver: "builtin" },
+    });
+    expect(lockRes.isError).not.toBe(true);
+    expect(parseToolJson<{ ok: boolean }>(lockRes).ok).toBe(true);
+
+    const buildRes = await client.callTool({
+      name: "verdict_build",
+      arguments: { files, solver: "builtin" },
+    });
+    expect(buildRes.isError).not.toBe(true);
+    expect(parseToolJson<{ ok: boolean }>(buildRes).ok).toBe(true);
+
+    const ambiguousRes = await client.callTool({
+      name: "verdict_check",
+      arguments: {
+        files: {
+          "./a.vrd": "model A { id: Id }",
+          "./b.vrd": "model B { id: Id }",
+        },
+        solver: "builtin",
+      },
+    });
+    expect(ambiguousRes.isError).toBe(true);
+    const ambBody = parseToolJson<{ ok: boolean; error: string }>(ambiguousRes);
+    expect(ambBody.ok).toBe(false);
+    expect(ambBody.error).toContain("Ambiguous virtual 'files' map");
+    expect(ambBody.error).toContain("./a.vrd");
+    expect(ambBody.error).toContain("./b.vrd");
+  }, 30_000);
+
+  it("supports hidePending on verdict_audit to omit pending VRD-A103 reminders while keeping coverage counts", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "verdict-mcp-hide-pending-"));
+    try {
+      mkdirSync(path.join(tmpDir, ".verdict"), { recursive: true });
+      mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+      writeFileSync(path.join(tmpDir, "src", "r.ts"), `app.get("/hello", () => "hi");\n`, "utf8");
+      writeFileSync(path.join(tmpDir, ".verdict", "app.vrd"), `model Item { id: Id }\n`, "utf8");
+      writeFileSync(
+        path.join(tmpDir, ".verdict", "audit.manifest.json"),
+        JSON.stringify({
+          version: "1.0.0",
+          rootDir: "..",
+          specEntry: ".verdict/app.vrd",
+          schemaSources: [],
+          endpoints: [
+            {
+              verdictEndpoint: "getHello",
+              method: "GET",
+              route: "/hello",
+              sourceFile: "src/r.ts",
+              sourceSha256: "3d8c6a38f9f1a6b78f84e3d2b9a9c8f1e0d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5",
+              status: "pending",
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const res = await client.callTool({
+        name: "verdict_audit",
+        arguments: {
+          path: tmpDir,
+          solver: "builtin",
+          authChecks: false,
+          hidePending: true,
+        },
+      });
+      const body = parseToolJson<{
+        coverage: { pending: number };
+        omittedPendingCount?: number;
+        auditDiagnostics: Array<{ code: string }>;
+      }>(res);
+      expect(body.coverage.pending).toBe(1);
+      expect(body.omittedPendingCount).toBe(1);
+      expect(body.auditDiagnostics.filter((d) => d.code === "VRD-A103")).toEqual([]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }, 30_000);
 });

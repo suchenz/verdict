@@ -53,7 +53,7 @@ import {
   type TemplateName,
 } from "./templates.js";
 
-const VERSION = "0.8.0";
+const VERSION = "0.8.1";
 
 const USAGE = `Usage:
   verdict check <file> [--lock <lockfile>] [--format human|json] [--solver auto|builtin|z3]
@@ -62,16 +62,23 @@ const USAGE = `Usage:
   verdict diff <old> <new> [--format human|json|markdown] [--solver auto|builtin|z3] [--fail-on-widening]
   verdict migrate <file> [--from <lockfile>] [--dialect sqlite|postgres] [--out <dir>] [--name <label>] [--allow-destructive] [--format human|json]
   verdict import [--from <dir>] [--sql <file>...] [--prisma <file>] [--openapi <file>] [--exclude <path>...] [--out <dir>] [--force]
-  verdict audit init [dir] [--out <dir>] [--sql <file>...] [--prisma <file>] [--openapi <file>] [--exclude <path>...] [--force]
+  verdict audit init [dir] [--out <dir>] [--sql <file>...] [--prisma <file>] [--openapi <file>] [--exclude <path>...] [--discover-rpcs] [--force]
   verdict audit lock [manifest|dir] [--out <lockfile>] [--solver auto|builtin|z3]
-  verdict audit check [manifest|dir] [--lock <lockfile>] [--solver auto|builtin|z3] [--strict] [--discover] [--no-auth-checks] [--exclude <path>...] [--format human|json|sarif|markdown]
-  verdict audit sync [manifest|dir] [--endpoint <name>] [--mark-verified] [--mark-declared] [--discover] [--exclude <path>...] [--lock <lockfile>] [--solver auto|builtin|z3]
+  verdict audit check [manifest|dir] [--lock <lockfile>] [--solver auto|builtin|z3] [--strict] [--discover] [--discover-rpcs] [--no-auth-checks] [--no-pending] [--exclude <path>...] [--format human|json|sarif|markdown]
+  verdict audit sync [manifest|dir] [--endpoint <name>] [--mark-verified] [--mark-declared] [--discover] [--discover-rpcs] [--exclude <path>...] [--lock <lockfile>] [--solver auto|builtin|z3]
   verdict mcp
   verdict lsp [--solver auto|builtin|z3]
   verdict init [dir] [--template minimal|saas|agent-api|workers] [--force]
   verdict ast <file>
   verdict --help | -h
   verdict --version | -v`;
+
+const AUDIT_USAGE = `Usage:
+  verdict audit init [dir] [--out <dir>] [--sql <file>...] [--prisma <file>] [--openapi <file>] [--exclude <path>...] [--discover-rpcs] [--force]
+  verdict audit lock [manifest|dir] [--out <lockfile>] [--solver auto|builtin|z3]
+  verdict audit check [manifest|dir] [--lock <lockfile>] [--solver auto|builtin|z3] [--strict] [--discover] [--discover-rpcs] [--no-auth-checks] [--no-pending] [--exclude <path>...] [--format human|json|sarif|markdown]
+  verdict audit sync [manifest|dir] [--endpoint <name>] [--mark-verified] [--mark-declared] [--discover] [--discover-rpcs] [--exclude <path>...] [--lock <lockfile>] [--solver auto|builtin|z3]
+  verdict audit --help | -h`;
 
 function readSource(
   fileArg: string,
@@ -215,6 +222,10 @@ function parseSqlDialect(value: string | undefined): SqlDialect | undefined {
 }
 
 async function runCheck(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let format: "human" | "json" = "human";
   let lockArg: string | undefined;
   let solver: SolverMode = "auto";
@@ -367,6 +378,10 @@ async function runCheck(args: string[]): Promise<number> {
 }
 
 async function runBuild(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let format: "human" | "json" = "human";
   let outArg: string | undefined;
   let lockArg: string | undefined;
@@ -619,6 +634,10 @@ async function runBuild(args: string[]): Promise<number> {
 }
 
 async function runLock(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let outArg: string | undefined;
   let fileArg: string | undefined;
 
@@ -735,6 +754,10 @@ function nextMigrationSeq(dir: string): string {
 }
 
 function runMigrate(args: string[]): number {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let format: "human" | "json" = "human";
   let fromArg: string | undefined;
   let outArg: string | undefined;
@@ -1021,6 +1044,10 @@ function sanitizeProjectName(raw: string): string {
 }
 
 function runInit(args: string[]): number {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let dirArg: string | undefined;
   let template: TemplateName = "minimal";
   let force = false;
@@ -1111,6 +1138,10 @@ function runInit(args: string[]): number {
 }
 
 function runAst(args: string[]): number {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   if (args.length !== 1 || args[0] === undefined || args[0].startsWith("-")) {
     process.stderr.write(
       `Error: 'ast' expects exactly one file argument.\n${USAGE}\n`,
@@ -1140,6 +1171,10 @@ function runAst(args: string[]): number {
 }
 
 async function runImport(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let rootDir: string | undefined;
   let outDir: string | undefined;
   const sqlFiles: string[] = [];
@@ -1324,6 +1359,16 @@ async function runAudit(args: string[]): Promise<number> {
   const sub = args[0];
   const rest = args.slice(1);
 
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(`${AUDIT_USAGE}\n`);
+    return 0;
+  }
+
+  if (rest.includes("--help") || rest.includes("-h")) {
+    process.stdout.write(`${AUDIT_USAGE}\n`);
+    return 0;
+  }
+
   if (sub === "init") {
     let rootDir: string | undefined;
     let outDir: string | undefined;
@@ -1331,6 +1376,7 @@ async function runAudit(args: string[]): Promise<number> {
     let prismaFile: string | undefined;
     let openapiFile: string | undefined;
     const exclude: string[] = [];
+    let discoverRpcs = false;
     let force = false;
 
     for (let i = 0; i < rest.length; i += 1) {
@@ -1431,6 +1477,10 @@ async function runAudit(args: string[]): Promise<number> {
         exclude.push(value);
         continue;
       }
+      if (arg === "--discover-rpcs") {
+        discoverRpcs = true;
+        continue;
+      }
       if (arg === "--force") {
         force = true;
         continue;
@@ -1455,6 +1505,7 @@ async function runAudit(args: string[]): Promise<number> {
         ...(prismaFile !== undefined ? { prismaFile } : {}),
         ...(openapiFile !== undefined ? { openapiFile } : {}),
         ...(exclude.length > 0 ? { exclude } : {}),
+        ...(discoverRpcs ? { discoverRpcs: true } : {}),
         force,
       });
       for (const w of result.warnings) {
@@ -1491,7 +1542,9 @@ async function runAudit(args: string[]): Promise<number> {
     let solver: SolverMode = "auto";
     let strict = false;
     let discover = false;
+    let discoverRpcs = false;
     let authChecks = true;
+    let hidePending = false;
     const exclude: string[] = [];
     let format: "human" | "json" | "sarif" | "markdown" = "human";
 
@@ -1563,8 +1616,16 @@ async function runAudit(args: string[]): Promise<number> {
         discover = true;
         continue;
       }
+      if (arg === "--discover-rpcs") {
+        discoverRpcs = true;
+        continue;
+      }
       if (arg === "--no-auth-checks") {
         authChecks = false;
+        continue;
+      }
+      if (arg === "--no-pending") {
+        hidePending = true;
         continue;
       }
       if (arg === "--exclude") {
@@ -1605,7 +1666,9 @@ async function runAudit(args: string[]): Promise<number> {
         solver,
         strict,
         discover,
+        ...(discoverRpcs ? { discoverRpcs: true } : {}),
         authChecks,
+        ...(hidePending ? { hidePending: true } : {}),
         ...(exclude.length > 0 ? { exclude } : {}),
       });
       const payload = {
@@ -1623,6 +1686,9 @@ async function runAudit(args: string[]): Promise<number> {
         verdictDiagnostics: report.verdictDiagnostics,
         auditDiagnostics: report.auditDiagnostics,
         provedClaimCount: report.provedClaimCount,
+        ...(report.omittedPendingCount !== undefined
+          ? { omittedPendingCount: report.omittedPendingCount }
+          : {}),
       };
       if (format === "json") {
         process.stdout.write(`${formatAuditReportJson(payload)}\n`);
@@ -1733,6 +1799,7 @@ async function runAudit(args: string[]): Promise<number> {
     let markVerified = false;
     let markDeclared = false;
     let discover = false;
+    let discoverRpcs = false;
     const exclude: string[] = [];
     let lockFile: string | undefined;
     let solver: SolverMode = "auto";
@@ -1809,6 +1876,10 @@ async function runAudit(args: string[]): Promise<number> {
         discover = true;
         continue;
       }
+      if (arg === "--discover-rpcs") {
+        discoverRpcs = true;
+        continue;
+      }
       if (arg === "--exclude") {
         const next = rest[i + 1];
         if (next === undefined || next.startsWith("-")) {
@@ -1850,6 +1921,7 @@ async function runAudit(args: string[]): Promise<number> {
         markVerified,
         markDeclared,
         discover,
+        ...(discoverRpcs ? { discoverRpcs: true } : {}),
       });
       if (!result.ok) {
         for (const d of result.verdictDiagnostics) {
@@ -1862,7 +1934,7 @@ async function runAudit(args: string[]): Promise<number> {
         ? `declared endpoints marked verified: ${result.updatedEndpoints.length}`
         : `endpoints updated: ${result.updatedEndpoints.length}`;
       process.stdout.write(
-        `AUDIT SYNC OK: ${result.manifestPath} (${endpointSummary}, schemas updated: ${result.updatedSchemas.length}, routes added: ${result.addedRoutes.length}).\n`,
+        `AUDIT SYNC OK: ${result.manifestPath} (${endpointSummary}, schemas updated: ${result.updatedSchemas.length}, schemas added: ${result.addedSchemas.length}, routes added: ${result.addedRoutes.length}).\n`,
       );
       return 0;
     } catch (err) {
@@ -1899,6 +1971,10 @@ function loadDiffInput(fileArg: string): SpecLockFile | Program | undefined {
 }
 
 async function runDiff(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let format: "human" | "json" | "markdown" = "human";
   let solver: SolverMode = "auto";
   let failOnWidening = false;
@@ -2007,6 +2083,10 @@ async function runDiff(args: string[]): Promise<number> {
 }
 
 function runLsp(args: string[]): number {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let solver: SolverMode = "builtin";
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];

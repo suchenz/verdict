@@ -85,6 +85,7 @@ export interface SpecLockFile {
   version: "0.2.0" | "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.7.0" | "0.8.0";
   file: string;
   hash: string;
+  scope?: "full" | "policy";
   spec: CanonicalSpec;
 }
 
@@ -376,7 +377,14 @@ function canonicalizeExternFn(decl: ExternFnDecl): CanonicalExternFn {
   };
 }
 
-export function extractSpecLock(program: Program): SpecLockFile {
+export interface ExtractSpecLockOptions {
+  scope?: "full" | "policy";
+}
+
+export function extractSpecLock(
+  program: Program,
+  options?: ExtractSpecLockOptions,
+): SpecLockFile {
   const models: CanonicalModel[] = [];
   const states: CanonicalState[] = [];
   const policies: CanonicalPolicy[] = [];
@@ -433,6 +441,7 @@ export function extractSpecLock(program: Program): SpecLockFile {
     version: "0.8.0",
     file: program.file,
     hash,
+    ...(options?.scope === "policy" ? { scope: "policy" as const } : {}),
     spec,
   };
 }
@@ -648,10 +657,20 @@ export function parseSpecLock(json: string): SpecLockFile {
     );
   }
 
+  let scope: "full" | "policy" | undefined;
+  if (root["scope"] !== undefined) {
+    const rawScope = expectString(root["scope"], "scope");
+    if (rawScope !== "full" && rawScope !== "policy") {
+      throw new Error("Invalid spec lock: 'scope' must be 'full' or 'policy'.");
+    }
+    scope = rawScope;
+  }
+
   return {
     version,
     file,
     hash,
+    ...(scope !== undefined ? { scope } : {}),
     spec,
   };
 }
@@ -1087,6 +1106,30 @@ export function verifySpecLock(
   const lockedEndpoints = new Map(lock.spec.endpoints.map((e) => [e.name, e]));
   const currentEndpoints = new Map(current.spec.endpoints.map((e) => [e.name, e]));
 
+  const lockedExterns = new Map(
+    (lock.spec.externFns ?? []).map((e) => [e.name, e]),
+  );
+  const currentExterns = new Map(
+    (current.spec.externFns ?? []).map((e) => [e.name, e]),
+  );
+
+  if (
+    lock.scope === "policy" &&
+    (current.spec.endpoints.length > 0 || (current.spec.externFns?.length ?? 0) > 0)
+  ) {
+    diagnostics.push(
+      tamperDiag(
+        `Policy-only lockfile ('${lock.file}') cannot be passed directly to check a spec with ${current.spec.endpoints.length} endpoint(s) and ${current.spec.externFns?.length ?? 0} extern function(s).`,
+        rootSpan,
+        "This lockfile was created with 'verdict audit lock' (scope: policy). Reference it via 'policyLockFile' in audit.manifest.json and run 'verdict audit check', or generate a full lockfile with 'verdict lock <app.vrd>'.",
+      ),
+    );
+    return diagnostics;
+  }
+
+  const legacyPolicyLockHint =
+    "This lockfile locks models/policies only (0 locked endpoints). In shadow-audit mode, wire it via 'policyLockFile' in audit.manifest.json ('verdict audit lock') and run 'verdict audit check' instead of passing it to 'verdict check app.vrd --lock'.";
+
   for (const [name, locked] of lockedEndpoints) {
     const cur = currentEndpoints.get(name);
     if (cur === undefined) {
@@ -1159,21 +1202,12 @@ export function verifySpecLock(
     if (!lockedEndpoints.has(name)) {
       const endpointSpan = spans.endpoints.get(name)?.span ?? rootSpan;
       const hint =
-        lockedEndpoints.size === 0
-          ? "This lockfile locks models/policies only (0 locked endpoints). In shadow-audit mode, wire it via 'policyLockFile' in audit.manifest.json ('verdict audit lock') and run 'verdict audit check' instead of passing it to 'verdict check app.vrd --lock'."
-          : SPEC_TAMPER_HINT;
+        lockedEndpoints.size === 0 ? legacyPolicyLockHint : SPEC_TAMPER_HINT;
       diagnostics.push(
         tamperDiag(`Unlocked endpoint '${name}' was added.`, endpointSpan, hint),
       );
     }
   }
-
-  const lockedExterns = new Map(
-    (lock.spec.externFns ?? []).map((e) => [e.name, e]),
-  );
-  const currentExterns = new Map(
-    (current.spec.externFns ?? []).map((e) => [e.name, e]),
-  );
 
   for (const [name, locked] of lockedExterns) {
     const cur = currentExterns.get(name);
@@ -1222,8 +1256,12 @@ export function verifySpecLock(
   for (const name of currentExterns.keys()) {
     if (!lockedExterns.has(name)) {
       const externSpan = spans.externFns.get(name)?.span ?? rootSpan;
+      const hint =
+        lockedEndpoints.size === 0 && lockedExterns.size === 0
+          ? legacyPolicyLockHint
+          : SPEC_TAMPER_HINT;
       diagnostics.push(
-        tamperDiag(`Unlocked extern function '${name}' was added.`, externSpan),
+        tamperDiag(`Unlocked extern function '${name}' was added.`, externSpan, hint),
       );
     }
   }

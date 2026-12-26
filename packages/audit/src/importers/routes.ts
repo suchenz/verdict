@@ -372,11 +372,55 @@ const SDK_EXTERN_RULES: readonly SdkExternRule[] = [
   },
 ];
 
+const SWITCH_ACTION_RE = /\bswitch\s*\([^)]*\baction\b[^)]*\)\s*\{/g;
+const CASE_ACTION_LIT_RE = /\bcase\s+["'`]([A-Za-z0-9_.:/-]+)["'`]\s*:/g;
+const IF_ACTION_EQ_RE =
+  /\b(?:(?:body|payload|data|input|params|req\.body|request\.body)\.)?action\s*===?\s*["'`]([A-Za-z0-9_.:/-]+)["'`]/g;
+
+function inferMultiplexedActions(codeOnly: string): string[] {
+  const actions = new Set<string>();
+  const maxActions = 16;
+
+  SWITCH_ACTION_RE.lastIndex = 0;
+  let sm: RegExpExecArray | null;
+  while ((sm = SWITCH_ACTION_RE.exec(codeOnly)) !== null && actions.size < maxActions) {
+    const openIdx = sm.index + sm[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < codeOnly.length; i += 1) {
+      const ch = codeOnly[i]!;
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx === -1) continue;
+    const body = codeOnly.slice(openIdx + 1, closeIdx);
+    CASE_ACTION_LIT_RE.lastIndex = 0;
+    let cm: RegExpExecArray | null;
+    while ((cm = CASE_ACTION_LIT_RE.exec(body)) !== null && actions.size < maxActions) {
+      actions.add(cm[1]!);
+    }
+  }
+
+  IF_ACTION_EQ_RE.lastIndex = 0;
+  let im: RegExpExecArray | null;
+  while ((im = IF_ACTION_EQ_RE.exec(codeOnly)) !== null && actions.size < maxActions) {
+    actions.add(im[1]!);
+  }
+
+  return actions.size >= 2 ? [...actions] : [];
+}
+
 function inferEndpointHints(
   source: string,
   allowHash: boolean,
   allowTripleQuotes: boolean,
-): { effects: string[]; tables: string[]; externs: ImportedExternHint[] } {
+): { effects: string[]; tables: string[]; externs: ImportedExternHint[]; actions: string[] } {
   const tables = new Set<string>();
   const dbEffects = new Set<string>();
   const externEffects = new Set<string>();
@@ -433,10 +477,21 @@ function inferEndpointHints(
     }
   }
 
+  const codeOnlyWithStrings = allowHash
+    ? codeOnly
+    : scanCode(source, {
+        allowHash,
+        allowTripleQuotes,
+        allowRegex: true,
+        blankStrings: false,
+      });
+  const actions = allowHash ? [] : inferMultiplexedActions(codeOnlyWithStrings);
+
   return {
     effects: [...[...dbEffects].slice(0, maxItems), ...externEffects],
     tables: [...tables].slice(0, maxItems),
     externs: [...externMap.values()],
+    actions,
   };
 }
 
@@ -567,6 +622,7 @@ interface RawRouteEntry {
   index: number;
   explicitName?: string;
   symbol?: string;
+  methodAgnostic?: boolean;
 }
 
 export function discoverRoutesInSource(
@@ -583,6 +639,7 @@ export function discoverRoutesInSource(
     index: number,
     explicitName?: string,
     symbol?: string,
+    methodAgnostic?: boolean,
   ): void => {
     const methodUpper = methodRaw.toUpperCase();
     if (!VALID_METHODS.has(methodUpper)) return;
@@ -598,6 +655,7 @@ export function discoverRoutesInSource(
       index,
       ...(explicitName !== undefined ? { explicitName } : {}),
       ...(symbol !== undefined ? { symbol } : {}),
+      ...(methodAgnostic === true ? { methodAgnostic: true } : {}),
     });
   };
 
@@ -684,19 +742,29 @@ export function discoverRoutesInSource(
       const serveMatch = /\b(?:Deno\.serve|serve)\s*\(/.exec(source);
       if (serveMatch !== null) {
         const isCallback = /(?:^|[-_])callback$/i.test(fnName);
+        const hasExplicitMethodCheck =
+          /\bmethod\s*(?:===?|!==?)\s*["'](?:GET|POST|PUT|PATCH|DELETE)["']/i.test(source);
         const onlyGet =
           /\bmethod\s*===?\s*["']GET["']/i.test(source) &&
           !/\bmethod\s*===?\s*["']POST["']/i.test(source);
-        const isReadOnlyName =
-          /^(?:serve|get|list|fetch)[-_]|(?:^|[-_])(?:sitemap|rss|feed|robots|health|ping|well-known|jwks|metadata)$/i.test(
+        const isBrowserGetName =
+          /^(?:serve)[-_]|(?:^|[-_])(?:sitemap|rss|feed|robots|health|ping|well-known|jwks|metadata)$/i.test(
             fnName,
           );
         const readsRequestBody =
           /\b(?:req|request)\.(?:json|text|formData|arrayBuffer|blob)\s*\(/i.test(source) ||
           /\bmethod\s*===?\s*["'](?:POST|PUT|PATCH|DELETE)["']/i.test(source);
         const method =
-          isCallback || onlyGet || (isReadOnlyName && !readsRequestBody) ? "GET" : "POST";
-        push(method, `/functions/v1/${fnName}`, serveMatch.index, undefined, "handler");
+          isCallback || onlyGet || (isBrowserGetName && !readsRequestBody) ? "GET" : "POST";
+        const methodAgnostic = !hasExplicitMethodCheck && !isCallback;
+        push(
+          method,
+          `/functions/v1/${fnName}`,
+          serveMatch.index,
+          undefined,
+          "handler",
+          methodAgnostic,
+        );
       }
     }
   }
@@ -730,9 +798,13 @@ export function discoverRoutesInSource(
       sourceFile: normPath,
       sourceLine: lineNumberAt(source, entry.index),
       ...(entry.symbol !== undefined ? { sourceSymbol: entry.symbol } : {}),
+      ...(entry.methodAgnostic === true ? { methodAgnostic: true } : {}),
       ...(hints.effects.length > 0 ? { inferredEffects: hints.effects } : {}),
       ...(hints.tables.length > 0 ? { inferredTables: hints.tables } : {}),
       ...(hints.externs.length > 0 ? { inferredExterns: hints.externs } : {}),
+      ...(hints.actions.length >= 2 && (entry.method === "POST" || normPath.includes("supabase/functions/"))
+        ? { inferredActions: hints.actions }
+        : {}),
     });
   }
 

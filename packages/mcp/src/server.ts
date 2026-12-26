@@ -46,7 +46,7 @@ import {
 } from "@verdict-lang/compiler";
 import { z } from "zod";
 
-const VERSION = "0.8.0";
+const VERSION = "0.8.1";
 const DEFAULT_MAX_FILES = 64;
 const DEFAULT_MAX_FILE_BYTES = 1_048_576;
 
@@ -518,6 +518,14 @@ const DIAGNOSTIC_EXPLANATIONS: Record<string, DiagnosticExplanation> = {
     fixPattern:
       "Pass a deterministic idempotencyKey/idempotency_key on mutating payment calls, look up customers by verified stripe_customer_id via stripe.customers.retrieve(), and enforce per-user/per-IP rate limiting on payment endpoints.",
   },
+  "VRD-A214": {
+    category: "auth_flow",
+    title: "Sensitive data (PII or secret) written to server logs",
+    threat:
+      "Writing raw emails, phone numbers, tax IDs, passwords, API keys, or tokens into server logs leaks credentials and personal data into log aggregators and retention stores.",
+    fixPattern:
+      "Remove secrets from logs completely and wrap any logged PII identifiers in redact(), anonymize(), or mask() helpers.",
+  },
 };
 
 const EXAMPLE_NAMES = [
@@ -988,6 +996,61 @@ function createSafeMcpModuleResolver(params: {
   };
 }
 
+const VRD_IMPORT_SPEC_RE = /\bimport\s+["']([^"']+\.vrd)["']/g;
+
+function inferEntryFromVirtualFiles(
+  files: Record<string, string>,
+): { entry?: string; error?: string } {
+  const keys = Object.keys(files);
+  if (keys.length === 0) {
+    return { error: "Virtual 'files' map is empty." };
+  }
+  if (keys.length === 1) {
+    return { entry: keys[0]! };
+  }
+  const vrdKeys = keys.filter((k) => isVrdPath(k));
+  if (vrdKeys.length === 0) {
+    return {
+      error: "Virtual 'files' map contains no '.vrd' files. Specify 'file' as the entry point.",
+    };
+  }
+  if (vrdKeys.length === 1) {
+    return { entry: vrdKeys[0]! };
+  }
+
+  const keyByResolved = new Map<string, string>();
+  for (const key of vrdKeys) {
+    keyByResolved.set(normPathKey(path.resolve(key)), key);
+  }
+  const importedKeys = new Set<string>();
+  for (const key of vrdKeys) {
+    const content = files[key] ?? "";
+    const fromDir = path.dirname(path.resolve(key));
+    VRD_IMPORT_SPEC_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = VRD_IMPORT_SPEC_RE.exec(content)) !== null) {
+      const targetKey = keyByResolved.get(normPathKey(path.resolve(fromDir, m[1]!)));
+      if (targetKey !== undefined && targetKey !== key) {
+        importedKeys.add(targetKey);
+      }
+    }
+  }
+
+  const rootKeys = vrdKeys.filter((k) => !importedKeys.has(k));
+  if (rootKeys.length === 1) {
+    return { entry: rootKeys[0]! };
+  }
+
+  const appKeys = vrdKeys.filter((k) => path.basename(k).toLowerCase() === "app.vrd");
+  if (appKeys.length === 1) {
+    return { entry: appKeys[0]! };
+  }
+
+  return {
+    error: `Ambiguous virtual 'files' map: specify 'file' as the entry point (candidates: ${vrdKeys.join(", ")}).`,
+  };
+}
+
 async function compileMcpInput(
   args: {
     source?: string | undefined;
@@ -1001,16 +1064,30 @@ async function compileMcpInput(
   | { result: CheckPipelineResult; targetFile: string; errorResult?: undefined }
   | { errorResult: ReturnType<typeof jsonTextResult>; result?: undefined; targetFile?: undefined }
 > {
-  if (args.source === undefined && args.file === undefined) {
-    return {
-      errorResult: jsonTextResult(
-        {
-          ok: false,
-          error: "Provide at least one of 'source' or 'file'.",
-        },
-        true,
-      ),
-    };
+  let effectiveFile = args.file;
+  if (args.source === undefined && effectiveFile === undefined) {
+    if (args.files !== undefined) {
+      const inferred = inferEntryFromVirtualFiles(args.files);
+      if (inferred.error !== undefined || inferred.entry === undefined) {
+        return {
+          errorResult: jsonTextResult(
+            { ok: false, error: inferred.error ?? "Could not infer entry file from 'files'." },
+            true,
+          ),
+        };
+      }
+      effectiveFile = inferred.entry;
+    } else {
+      return {
+        errorResult: jsonTextResult(
+          {
+            ok: false,
+            error: "Provide at least one of 'source', 'file', or 'files'.",
+          },
+          true,
+        ),
+      };
+    }
   }
   if (
     args.source !== undefined &&
@@ -1021,7 +1098,7 @@ async function compileMcpInput(
     );
   }
 
-  const targetFile = args.file ?? "app.vrd";
+  const targetFile = effectiveFile ?? "app.vrd";
   const checkOptions: CompileCheckOptions = {};
   if (args.lock !== undefined) {
     checkOptions.lock = args.lock;
@@ -1040,13 +1117,13 @@ async function compileMcpInput(
 
   const entryResolved = path.resolve(targetFile);
   const virtualEntry =
-    args.file !== undefined ? lookupVirtualFile(args.file, args.files) : undefined;
+    effectiveFile !== undefined ? lookupVirtualFile(effectiveFile, args.files) : undefined;
   const resolver = createSafeMcpModuleResolver({
     entryResolved,
     source: args.source ?? virtualEntry,
     files: args.files,
     allowDiskRead:
-      args.file !== undefined &&
+      effectiveFile !== undefined &&
       args.files === undefined &&
       virtualEntry === undefined,
     config,
@@ -1065,16 +1142,30 @@ function loadMcpProgram(
 ):
   | { program: Program; diagnostics: Diagnostic[]; targetFile: string; errorResult?: undefined }
   | { errorResult: ReturnType<typeof jsonTextResult>; program?: undefined; diagnostics?: undefined; targetFile?: undefined } {
-  if (args.source === undefined && args.file === undefined) {
-    return {
-      errorResult: jsonTextResult(
-        {
-          ok: false,
-          error: "Provide at least one of 'source' or 'file'.",
-        },
-        true,
-      ),
-    };
+  let effectiveFile = args.file;
+  if (args.source === undefined && effectiveFile === undefined) {
+    if (args.files !== undefined) {
+      const inferred = inferEntryFromVirtualFiles(args.files);
+      if (inferred.error !== undefined || inferred.entry === undefined) {
+        return {
+          errorResult: jsonTextResult(
+            { ok: false, error: inferred.error ?? "Could not infer entry file from 'files'." },
+            true,
+          ),
+        };
+      }
+      effectiveFile = inferred.entry;
+    } else {
+      return {
+        errorResult: jsonTextResult(
+          {
+            ok: false,
+            error: "Provide at least one of 'source', 'file', or 'files'.",
+          },
+          true,
+        ),
+      };
+    }
   }
   if (
     args.source !== undefined &&
@@ -1085,7 +1176,7 @@ function loadMcpProgram(
     );
   }
 
-  const targetFile = args.file ?? "app.vrd";
+  const targetFile = effectiveFile ?? "app.vrd";
   if (args.source !== undefined && args.files === undefined) {
     const parsed = parse(args.source, targetFile);
     if ((parsed.program.imports?.length ?? 0) === 0) {
@@ -1099,13 +1190,13 @@ function loadMcpProgram(
 
   const entryResolved = path.resolve(targetFile);
   const virtualEntry =
-    args.file !== undefined ? lookupVirtualFile(args.file, args.files) : undefined;
+    effectiveFile !== undefined ? lookupVirtualFile(effectiveFile, args.files) : undefined;
   const resolver = createSafeMcpModuleResolver({
     entryResolved,
     source: args.source ?? virtualEntry,
     files: args.files,
     allowDiskRead:
-      args.file !== undefined &&
+      effectiveFile !== undefined &&
       args.files === undefined &&
       virtualEntry === undefined,
     config,
@@ -1156,11 +1247,11 @@ export function createVerdictMcpServer(
       description:
         "Parse, typecheck, taint-check, and formally verify (builtin QF_LIA / Z3 SMT) a Verdict (.vrd) specification. Supports single-file source, disk file with relative imports, or virtual files map. Optionally enforces an immutable spec lockfile.",
       inputSchema: {
-        source: z.string().optional(),
-        file: z.string().optional(),
-        files: z.record(z.string(), z.string()).optional(),
-        lockJson: z.string().optional(),
-        solver: z.enum(["auto", "builtin", "z3"]).optional(),
+        source: z.string().optional().describe("Inline Verdict (.vrd) entry specification source."),
+        file: z.string().optional().describe("Entry .vrd file path (optional when 'source' is provided or when 'files' has a single unambiguous root)."),
+        files: z.record(z.string(), z.string()).optional().describe("Virtual module map of path -> .vrd content for multi-file specs."),
+        lockJson: z.string().optional().describe("Full spec lockfile JSON produced by verdict_lock / 'verdict lock'."),
+        solver: z.enum(["auto", "builtin", "z3"]).optional().describe("Verification solver mode."),
       },
     },
     async ({ source, file, files, lockJson, solver }) =>
@@ -1204,12 +1295,12 @@ export function createVerdictMcpServer(
       description:
         "Verify a Verdict (.vrd) specification and generate server.ts, client.ts, schema.sql, verdict.json, openapi.json, and mcp-tools.ts artifacts. Supports multi-file imports, virtual files map, solver mode, and SQL dialect (sqlite or postgres). Fails closed on any verification error.",
       inputSchema: {
-        source: z.string().optional(),
-        file: z.string().optional(),
-        files: z.record(z.string(), z.string()).optional(),
-        lockJson: z.string().optional(),
-        solver: z.enum(["auto", "builtin", "z3"]).optional(),
-        dialect: z.enum(["sqlite", "postgres"]).optional(),
+        source: z.string().optional().describe("Inline Verdict (.vrd) entry specification source."),
+        file: z.string().optional().describe("Entry .vrd file path (optional when 'source' is provided or when 'files' has a single unambiguous root)."),
+        files: z.record(z.string(), z.string()).optional().describe("Virtual module map of path -> .vrd content for multi-file specs."),
+        lockJson: z.string().optional().describe("Full spec lockfile JSON produced by verdict_lock / 'verdict lock'."),
+        solver: z.enum(["auto", "builtin", "z3"]).optional().describe("Verification solver mode."),
+        dialect: z.enum(["sqlite", "postgres"]).optional().describe("Target SQL dialect for generated schema.sql."),
       },
     },
     async ({ source, file, files, lockJson, solver, dialect }) =>
@@ -1276,10 +1367,10 @@ export function createVerdictMcpServer(
       description:
         "Verify a Verdict (.vrd) specification and extract its canonical SHA-256 spec lockfile JSON. Supports multi-file imports, virtual files map, and solver mode. Fails closed on any error.",
       inputSchema: {
-        source: z.string().optional(),
-        file: z.string().optional(),
-        files: z.record(z.string(), z.string()).optional(),
-        solver: z.enum(["auto", "builtin", "z3"]).optional(),
+        source: z.string().optional().describe("Inline Verdict (.vrd) entry specification source."),
+        file: z.string().optional().describe("Entry .vrd file path (optional when 'source' is provided or when 'files' has a single unambiguous root)."),
+        files: z.record(z.string(), z.string()).optional().describe("Virtual module map of path -> .vrd content for multi-file specs."),
+        solver: z.enum(["auto", "builtin", "z3"]).optional().describe("Verification solver mode."),
       },
     },
     async ({ source, file, files, solver }) =>
@@ -1386,12 +1477,12 @@ export function createVerdictMcpServer(
       description:
         "Generate SQL schema migration DDL by diffing a baseline spec lockfile against a target Verdict (.vrd) specification. Fails closed on destructive changes unless allowDestructive is true.",
       inputSchema: {
-        source: z.string().optional(),
-        file: z.string().optional(),
-        files: z.record(z.string(), z.string()).optional(),
-        fromLockJson: z.string().optional(),
-        dialect: z.enum(["sqlite", "postgres"]).optional(),
-        allowDestructive: z.boolean().optional(),
+        source: z.string().optional().describe("Inline Verdict (.vrd) entry specification source."),
+        file: z.string().optional().describe("Entry .vrd file path (optional when 'source' is provided or when 'files' has a single unambiguous root)."),
+        files: z.record(z.string(), z.string()).optional().describe("Virtual module map of path -> .vrd content for multi-file specs."),
+        fromLockJson: z.string().optional().describe("Baseline spec lockfile JSON to diff from."),
+        dialect: z.enum(["sqlite", "postgres"]).optional().describe("Target SQL dialect for generated migration DDL."),
+        allowDestructive: z.boolean().optional().describe("Allow destructive DDL operations such as DROP TABLE/COLUMN."),
       },
     },
     async ({ source, file, files, fromLockJson, dialect, allowDestructive }) =>
@@ -1609,10 +1700,12 @@ export function createVerdictMcpServer(
         solver: z.enum(["auto", "builtin", "z3"]).optional(),
         strict: z.boolean().optional(),
         discover: z.boolean().optional(),
+        discoverRpcs: z.boolean().optional().describe("When discovering, also report exposed public non-trigger PostgREST /rpc/<fn> functions."),
         authChecks: z.boolean().optional(),
+        hidePending: z.boolean().optional().describe("Omit individual pending VRD-A103 reminders (still counted in coverage) when strict is false."),
       },
     },
-    async ({ path: targetPath, lockFile, solver, strict, discover, authChecks }) =>
+    async ({ path: targetPath, lockFile, solver, strict, discover, discoverRpcs, authChecks, hidePending }) =>
       runSafeTool(async () => {
         const absTarget = path.resolve(targetPath);
         if (config.canonicalRoot !== undefined) {
@@ -1656,7 +1749,9 @@ export function createVerdictMcpServer(
           ...(solver !== undefined ? { solver } : {}),
           strict: strict ?? false,
           discover: discover ?? false,
+          ...(discoverRpcs !== undefined ? { discoverRpcs } : {}),
           ...(authChecks !== undefined ? { authChecks } : {}),
+          ...(hidePending !== undefined ? { hidePending } : {}),
         });
 
         return jsonTextResult({
@@ -1674,6 +1769,9 @@ export function createVerdictMcpServer(
           verdictDiagnostics: report.verdictDiagnostics,
           auditDiagnostics: report.auditDiagnostics,
           provedClaimCount: report.provedClaimCount,
+          ...(report.omittedPendingCount !== undefined
+            ? { omittedPendingCount: report.omittedPendingCount }
+            : {}),
         });
       }),
   );
