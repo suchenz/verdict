@@ -22,7 +22,7 @@ body:
     attributes:
       label: Generic stack and versions
       description: Framework, ORM/database, Verdict version, and Node.js version.
-      placeholder: "Next.js App Router, Supabase, Verdict 0.8.0, Node.js 22"
+      placeholder: "Next.js App Router, Supabase, Verdict 0.8.1, Node.js 22"
     validations:
       required: true
   - type: textarea

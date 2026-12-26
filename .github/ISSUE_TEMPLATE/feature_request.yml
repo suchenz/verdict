@@ -1,0 +1,31 @@
+name: Feature or framework request
+description: Propose a new framework/router importer, static audit check, compiler feature, or tooling improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - New framework / router discovery
+        - New ORM / schema importer
+        - New static audit check
+        - Compiler / language / solver feature
+        - MCP / LSP / editor tooling
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Problem or use case
+      description: What are you trying to catch, verify, or generate?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example code, route, or schema (optional)
+      description: A small anonymized snippet showing the pattern you want Verdict to support.
+      render: text

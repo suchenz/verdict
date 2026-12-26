@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/suchenz/verdict/security/advisories/new
     about: Please do not open public issues with working exploits or soundness bypasses against downstream deployments. See SECURITY.md.
+  - name: GitHub Discussions
+    url: https://github.com/suchenz/verdict/discussions
+    about: Ask questions, share what Verdict caught, or discuss ideas and new integrations.

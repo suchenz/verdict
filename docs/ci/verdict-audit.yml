@@ -32,8 +32,8 @@ jobs:
         id: audit
         run: |
           EXIT_CODE=0
-          npx --yes @verdict-lang/cli@0.8.0 audit check . --strict --discover --format sarif > verdict.sarif || EXIT_CODE=$?
-          npx --yes @verdict-lang/cli@0.8.0 audit check . --strict --discover --format markdown >> "$GITHUB_STEP_SUMMARY" || true
+          npx --yes @verdict-lang/cli@0.8.1 audit check . --strict --discover --format sarif > verdict.sarif || EXIT_CODE=$?
+          npx --yes @verdict-lang/cli@0.8.1 audit check . --strict --discover --format markdown >> "$GITHUB_STEP_SUMMARY" || true
           echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
       - name: Upload SARIF to GitHub Code Scanning

@@ -18,8 +18,29 @@ Set `VERDICT_MCP_ROOT` to confine disk reads and relative `.vrd` imports via `re
 
 ## Usage
 
+Run directly via `npx`:
+
 ```bash
 npx --yes --package @verdict-lang/mcp verdict-mcp
+```
+
+Add to Cursor, Claude Code, Windsurf, or Antigravity:
+
+```json
+{
+  "mcpServers": {
+    "verdict": {
+      "command": "npx",
+      "args": ["--yes", "--package", "@verdict-lang/mcp", "verdict-mcp"]
+    }
+  }
+}
+```
+
+Or with the Claude Code CLI:
+
+```bash
+claude mcp add verdict -- npx --yes --package @verdict-lang/mcp verdict-mcp
 ```
 
 ## License

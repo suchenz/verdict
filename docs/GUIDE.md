@@ -12,16 +12,18 @@ See [examples/modular-saas/](../examples/modular-saas/app.vrd).
 
 ## Commands
 
+Requires Node.js 22+. When working inside this monorepo from source, replace `npx --yes @verdict-lang/cli` with `node packages/cli/dist/cli.js`.
+
 ```bash
-node packages/cli/dist/cli.js init my-api
-node packages/cli/dist/cli.js init my-api --template saas
-node packages/cli/dist/cli.js check examples/modular-saas/app.vrd --solver auto
-node packages/cli/dist/cli.js lock examples/org-projects/app.vrd
-node packages/cli/dist/cli.js check examples/org-projects/app.vrd --lock examples/org-projects/app.vrd.lock.json
-node packages/cli/dist/cli.js diff examples/org-projects/app.vrd.lock.json examples/org-projects/app.vrd --format markdown --fail-on-widening
-node packages/cli/dist/cli.js build examples/modular-saas/app.vrd --dialect postgres --out dist
-node packages/cli/dist/cli.js lsp --solver auto
-node packages/cli/dist/cli.js mcp
+npx --yes @verdict-lang/cli init my-api
+npx --yes @verdict-lang/cli init my-api --template saas
+npx --yes @verdict-lang/cli check examples/modular-saas/app.vrd --solver auto
+npx --yes @verdict-lang/cli lock examples/org-projects/app.vrd
+npx --yes @verdict-lang/cli check examples/org-projects/app.vrd --lock examples/org-projects/app.vrd.lock.json
+npx --yes @verdict-lang/cli diff examples/org-projects/app.vrd.lock.json examples/org-projects/app.vrd --format markdown --fail-on-widening
+npx --yes @verdict-lang/cli build examples/modular-saas/app.vrd --dialect postgres --out dist
+npx --yes @verdict-lang/cli lsp --solver auto
+npx --yes @verdict-lang/cli mcp
 pnpm demo
 pnpm bench
 ```
