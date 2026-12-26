@@ -1,4 +1,4 @@
-import { sha256Hex, type Diagnostic, type Span } from "@verdict/compiler";
+import { sha256Hex, type Diagnostic, type Span } from "@verdict-lang/compiler";
 import type { ImportedEndpoint, ImportedHttpMethod } from "./ir.js";
 
 export type AuditDiagnosticCode =

@@ -1,4 +1,4 @@
-# @verdict/mcp
+# @verdict-lang/mcp
 
 Stdio Model Context Protocol (MCP) server exposing Verdict verification, code generation, spec-lock, semantic diffing, migration planning, shadow-audit, diagnostics, and bundled examples to AI coding agents.
 
@@ -19,7 +19,7 @@ Set `VERDICT_MCP_ROOT` to confine disk reads and relative `.vrd` imports via `re
 ## Usage
 
 ```bash
-npx --yes --package @verdict/mcp verdict-mcp
+npx --yes --package @verdict-lang/mcp verdict-mcp
 ```
 
 ## License

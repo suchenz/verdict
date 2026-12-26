@@ -94,8 +94,8 @@ function transpileToEsm(source, fileName) {
 
 function rewriteServerImports(js, honoUrl, zodUrl) {
   return js
-    .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
-    .replaceAll("'@verdict/runtime'", JSON.stringify(runtimeEntryUrl))
+    .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
+    .replaceAll("'@verdict-lang/runtime'", JSON.stringify(runtimeEntryUrl))
     .replaceAll('"hono"', JSON.stringify(honoUrl))
     .replaceAll("'hono'", JSON.stringify(honoUrl))
     .replaceAll('"zod"', JSON.stringify(zodUrl))

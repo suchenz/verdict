@@ -1,4 +1,4 @@
-# @verdict/cli
+# @verdict-lang/cli
 
 Command-line interface for Verdict (`.vrd`) backend specifications.
 

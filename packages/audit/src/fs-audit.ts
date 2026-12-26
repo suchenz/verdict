@@ -18,7 +18,7 @@ import {
   type ModuleResolver,
   type SolverMode,
   type SpecLockFile,
-} from "@verdict/compiler";
+} from "@verdict-lang/compiler";
 import {
   findOpenRlsPolicyFindings,
   isAuthFlowDiagnosticSuppressed,

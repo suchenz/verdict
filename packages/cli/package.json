@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/cli",
+  "name": "@verdict-lang/cli",
   "version": "0.8.0",
   "description": "CLI for checking, locking, building, and serving MCP for Verdict (.vrd) backend specifications.",
   "license": "Apache-2.0",
@@ -30,9 +30,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@verdict/audit": "workspace:*",
-    "@verdict/compiler": "workspace:*",
-    "@verdict/lsp": "workspace:*",
-    "@verdict/mcp": "workspace:*"
+    "@verdict-lang/audit": "workspace:*",
+    "@verdict-lang/compiler": "workspace:*",
+    "@verdict-lang/lsp": "workspace:*",
+    "@verdict-lang/mcp": "workspace:*"
   }
 }

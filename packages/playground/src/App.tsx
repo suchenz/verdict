@@ -12,7 +12,7 @@ import {
   type SolverMode,
   type SpecLockFile,
   type VerificationCache,
-} from "@verdict/compiler";
+} from "@verdict-lang/compiler";
 import {
   useCallback,
   useEffect,

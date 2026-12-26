@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compileWithResolver, extractSpecLock, type ModuleResolver } from "@verdict/compiler";
+import { compileWithResolver, extractSpecLock, type ModuleResolver } from "@verdict-lang/compiler";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   evaluateAuditDrift,

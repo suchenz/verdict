@@ -1277,7 +1277,7 @@ function generateServerTs(
     "  redact,",
     "  runInTransaction,",
     "  sanitize,",
-    '} from "@verdict/runtime";',
+    '} from "@verdict-lang/runtime";',
     "",
   ];
 

@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/lsp",
+  "name": "@verdict-lang/lsp",
   "version": "0.8.0",
   "description": "Stdio Language Server Protocol server for Verdict (.vrd) backend specifications with no external LSP-framework dependencies.",
   "license": "Apache-2.0",
@@ -38,6 +38,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@verdict/compiler": "workspace:*"
+    "@verdict-lang/compiler": "workspace:*"
   }
 }

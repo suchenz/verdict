@@ -1,4 +1,4 @@
-import type { Span } from "@verdict/compiler";
+import type { Span } from "@verdict-lang/compiler";
 import type { AuditIR, ImportedSqlFunction, ImportedSqlPrivilegeOp } from "./ir.js";
 import type { AuditDiagnostic } from "./manifest.js";
 

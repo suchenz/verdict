@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/mcp",
+  "name": "@verdict-lang/mcp",
   "version": "0.8.0",
   "description": "MCP stdio server exposing Verdict verification, codegen, spec-lock, diagnostics, and examples to AI coding agents.",
   "license": "Apache-2.0",
@@ -39,8 +39,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@verdict/audit": "workspace:*",
-    "@verdict/compiler": "workspace:*",
+    "@verdict-lang/audit": "workspace:*",
+    "@verdict-lang/compiler": "workspace:*",
     "zod": "^4.6.7"
   }
 }

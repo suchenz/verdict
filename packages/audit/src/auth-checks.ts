@@ -1,4 +1,4 @@
-import type { Span } from "@verdict/compiler";
+import type { Span } from "@verdict-lang/compiler";
 import { extractBalancedCallWindow, scanCode } from "./code-scan.js";
 import { discoverRoutesInSource } from "./importers/routes.js";
 import { normalizeTableKey, type ImportedModel, type ImportedRlsHint } from "./ir.js";

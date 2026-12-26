@@ -49,7 +49,7 @@ endpoint GET getInvoice(actor: AuthUser, id: Id) -> { id: Id, amount: Int }
 }
 `;
 
-describe("@verdict/mcp stdio server", () => {
+describe("@verdict-lang/mcp stdio server", () => {
   let client: Client;
   let transport: StdioClientTransport;
   let orgProjectsSource = "";

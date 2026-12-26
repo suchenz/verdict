@@ -24,7 +24,7 @@ export default defineConfig({
     headers: isolationHeaders,
   },
   optimizeDeps: {
-    include: ["@verdict/compiler > z3-solver"],
+    include: ["@verdict-lang/compiler > z3-solver"],
   },
   build: {
     target: "es2022",

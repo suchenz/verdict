@@ -121,7 +121,7 @@ async function exportPublicJwk(
   return { ...jwk, kid, alg, use: "sig" };
 }
 
-describe("@verdict/runtime/auth", () => {
+describe("@verdict-lang/runtime/auth", () => {
   describe("timingSafeEqualBytes", () => {
     it("compares equal, differing content, differing length, and empty arrays", () => {
       expect(timingSafeEqualBytes(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3]))).toBe(true);

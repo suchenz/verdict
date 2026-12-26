@@ -15,7 +15,7 @@ import {
   type AuthUser,
   type VerdictDbAdapter,
   type VerdictLogger,
-} from "@verdict/runtime";
+} from "@verdict-lang/runtime";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -94,7 +94,7 @@ function getGeneratedTypeErrors(
     skipLibCheck: true,
     baseUrl: repoRoot,
     paths: {
-      "@verdict/runtime": ["packages/runtime/src/index.ts"],
+      "@verdict-lang/runtime": ["packages/runtime/src/index.ts"],
       hono: [honoTypesPath],
       zod: ["packages/runtime/node_modules/zod/index.d.cts"],
     },
@@ -1375,7 +1375,7 @@ endpoint POST checkoutInvoice(actor: AuthUser, id: Id) -> { intentId: String, fe
     ).toBe(true);
 
     const serverJs = transpileToEsm(artifacts.serverTs, "server.ts")
-      .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
+      .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
       .replaceAll('"hono"', JSON.stringify(honoUrl))
       .replaceAll('"zod"', JSON.stringify(zodUrl));
     const serverPath = path.join(tmpDir, "checkout-server.mjs");
@@ -1565,7 +1565,7 @@ endpoint POST test(actor: AuthUser) -> { before: Int, after: Int }
       provedClaims: checked.provedClaims,
     });
     const serverJs = transpileToEsm(artifacts.serverTs, "clone-server.ts")
-      .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
+      .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
       .replaceAll('"hono"', JSON.stringify(honoUrl))
       .replaceAll('"zod"', JSON.stringify(zodUrl));
     const serverPath = path.join(tmpDir, "clone-server.mjs");
@@ -1621,7 +1621,7 @@ endpoint POST widthSub(actor: AuthUser) -> Int
       provedClaims: checked.provedClaims,
     });
     const serverJs = transpileToEsm(artifacts.serverTs, "width-server.ts")
-      .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
+      .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
       .replaceAll('"hono"', JSON.stringify(honoUrl))
       .replaceAll('"zod"', JSON.stringify(zodUrl));
     const serverPath = path.join(tmpDir, "width-server.mjs");

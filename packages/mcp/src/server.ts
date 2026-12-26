@@ -20,7 +20,7 @@ import {
   mergeAuditIRs,
   runAuditCheck,
   type AuditIR,
-} from "@verdict/audit";
+} from "@verdict-lang/audit";
 import {
   compileAndCheck,
   compileWithResolver,
@@ -43,7 +43,7 @@ import {
   type SolverMode,
   type SpecLockFile,
   type SqlDialect,
-} from "@verdict/compiler";
+} from "@verdict-lang/compiler";
 import { z } from "zod";
 
 const VERSION = "0.8.0";

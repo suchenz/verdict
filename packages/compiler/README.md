@@ -1,4 +1,4 @@
-# @verdict/compiler
+# @verdict-lang/compiler
 
 Browser-pure compiler, formal verifier, spec-lock engine, semantic policy differ, schema migration planner, and code generator for Verdict (`.vrd`) backend specifications.
 

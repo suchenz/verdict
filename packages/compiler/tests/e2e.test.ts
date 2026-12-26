@@ -17,7 +17,7 @@ import {
   type RateLimiterFactoryContext,
   type VerdictDbAdapter,
   type VerdictLogger,
-} from "@verdict/runtime";
+} from "@verdict-lang/runtime";
 import {
   createApiKeyActorResolver,
   createHmacApprovalVerifier,
@@ -25,13 +25,13 @@ import {
   hashApiKey,
   signApprovalToken,
   verifyJwt,
-} from "@verdict/runtime/auth";
+} from "@verdict-lang/runtime/auth";
 import {
   createSqliteAgentBudgetStore,
   createSqliteDb,
   createSqliteIdempotencyStore,
   createSqliteRateLimiter,
-} from "@verdict/runtime/sqlite";
+} from "@verdict-lang/runtime/sqlite";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -144,7 +144,7 @@ function getGeneratedTypeErrors(
     skipLibCheck: true,
     baseUrl: repoRoot,
     paths: {
-      "@verdict/runtime": ["packages/runtime/src/index.ts"],
+      "@verdict-lang/runtime": ["packages/runtime/src/index.ts"],
       hono: [honoTypesPath],
       zod: ["packages/runtime/node_modules/zod/index.d.cts"],
     },
@@ -256,8 +256,8 @@ function transpileToEsm(source: string, fileName: string): string {
 
 function rewriteServerImports(js: string, honoUrl: string, zodUrl: string): string {
   return js
-    .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
-    .replaceAll("'@verdict/runtime'", JSON.stringify(runtimeEntryUrl))
+    .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
+    .replaceAll("'@verdict-lang/runtime'", JSON.stringify(runtimeEntryUrl))
     .replaceAll('"hono"', JSON.stringify(honoUrl))
     .replaceAll("'hono'", JSON.stringify(honoUrl))
     .replaceAll('"zod"', JSON.stringify(zodUrl))
@@ -1402,7 +1402,7 @@ endpoint POST createReport(actor: AuthUser, orgId: Id, riskScore: Int) -> { id: 
 
     const negativeErrors = getGeneratedTypeErrors({
       "server.ts": artifacts.serverTs,
-      "negative.ts": `import { type CreateRecordInput } from "@verdict/runtime";
+      "negative.ts": `import { type CreateRecordInput } from "@verdict-lang/runtime";
 import { type ScanReport } from "./server.js";
 
 const validWithoutId: CreateRecordInput<ScanReport> = { orgId: "o1", riskScore: 10 };

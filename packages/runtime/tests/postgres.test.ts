@@ -482,7 +482,7 @@ interface InvoiceRow extends Row {
   note: string | null;
 }
 
-describe("@verdict/runtime/postgres", () => {
+describe("@verdict-lang/runtime/postgres", () => {
   it("supports create, get, find, list with numbered $N placeholders", async () => {
     const mock = createMockPgClient();
     const db = createPostgresDb(mock.client, {

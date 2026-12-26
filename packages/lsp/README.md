@@ -1,6 +1,6 @@
-# @verdict/lsp
+# @verdict-lang/lsp
 
-Stdio Language Server Protocol (LSP) server for Verdict (`.vrd`) backend specifications with no external LSP-framework dependencies (depends only on `@verdict/compiler`).
+Stdio Language Server Protocol (LSP) server for Verdict (`.vrd`) backend specifications with no external LSP-framework dependencies (depends only on `@verdict-lang/compiler`).
 
 ## Usage
 

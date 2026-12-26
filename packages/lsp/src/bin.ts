@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import type { SolverMode } from "@verdict/compiler";
+import type { SolverMode } from "@verdict-lang/compiler";
 import { startVerdictLspServer } from "./server.js";
 
 function parseSolverArg(argv: string[]): SolverMode {

@@ -1,4 +1,4 @@
-import { compileWithResolver, type ModuleResolver } from "@verdict/compiler";
+import { compileWithResolver, type ModuleResolver } from "@verdict-lang/compiler";
 import { describe, expect, it } from "vitest";
 import {
   emitVerdictSpec,

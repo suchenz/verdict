@@ -53,7 +53,7 @@ function createMockPgClient(): {
   return { client, queries };
 }
 
-describe("Red Team: @verdict/runtime", () => {
+describe("Red Team: @verdict-lang/runtime", () => {
   describe("createSafeHttpClient SSRF & egress defenses", () => {
     const blockedUrls = [
       "https://api.stripe.com.evil.com/v1/charges",

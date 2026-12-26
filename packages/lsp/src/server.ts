@@ -21,7 +21,7 @@ import {
   type SolverMode,
   type Span,
   type TypeExpr,
-} from "@verdict/compiler";
+} from "@verdict-lang/compiler";
 import {
   fsPathToUri,
   LspTransport,

@@ -19,7 +19,7 @@ const req = createRequire(path.join(repoRoot, "package.json"));
 const ts = req("typescript");
 
 function resolveBareUrl(specifier, fromDir) {
-  if (specifier === "@verdict/runtime") return runtimeUrl;
+  if (specifier === "@verdict-lang/runtime") return runtimeUrl;
   const subReq = createRequire(path.join(fromDir, "package.json"));
   return pathToFileURL(subReq.resolve(specifier)).href;
 }
@@ -44,8 +44,8 @@ for (const name of ["server", "client"]) {
     },
   });
   const rewritten = out.outputText
-    .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeUrl))
-    .replaceAll('"@verdict/runtime";', `${JSON.stringify(runtimeUrl)};`)
+    .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeUrl))
+    .replaceAll('"@verdict-lang/runtime";', `${JSON.stringify(runtimeUrl)};`)
     .replaceAll('"hono"', JSON.stringify(honoUrl))
     .replaceAll('"zod"', JSON.stringify(zodUrl));
   writeFileSync(path.join(genDir, `${name}.mjs`), rewritten, "utf8");

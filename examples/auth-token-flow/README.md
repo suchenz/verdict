@@ -1,6 +1,6 @@
 # Auth Token Flow Example
 
-Demonstrates a single-use password-reset / magic-link token lifecycle in Verdict (`.vrd`) paired with `@verdict/runtime/auth` revocation and MFA step-up hooks.
+Demonstrates a single-use password-reset / magic-link token lifecycle in Verdict (`.vrd`) paired with `@verdict-lang/runtime/auth` revocation and MFA step-up hooks.
 
 Verdict verifies access policies, `@secret` (`tokenHash`) and `@pii` (`email`) boundaries, server-clock expiry guards (`clock.nowSeconds()`), and atomic one-time state transitions (`Issued -> Used | Revoked | Expired`, enforced with `409 Conflict` at runtime). Identity proofing (verifying passwords, sending mail, issuing JWTs, and running OAuth/MFA challenges) stays in your authentication boundary / Trusted Computing Base (TCB).
 
@@ -18,7 +18,7 @@ node packages/cli/dist/cli.js build examples/auth-token-flow/app.vrd --dialect p
 ## Wiring `createVerdictApp` with JWKS, revocation, and step-up MFA
 
 ```ts
-import { createJwksVerifier, createJwtActorResolver } from "@verdict/runtime/auth";
+import { createJwksVerifier, createJwtActorResolver } from "@verdict-lang/runtime/auth";
 import { createVerdictApp } from "./dist/auth-token-flow/server.js";
 
 const jwksVerifier = createJwksVerifier({

@@ -19,7 +19,7 @@ import {
   lockAuditPolicies,
   runAuditCheck,
   syncAuditManifest,
-} from "@verdict/audit";
+} from "@verdict-lang/audit";
 import {
   compileAndCheck,
   compileWithResolver,
@@ -44,9 +44,9 @@ import {
   type SolverMode,
   type SpecLockFile,
   type SqlDialect,
-} from "@verdict/compiler";
-import { startVerdictLspServer } from "@verdict/lsp";
-import { startVerdictMcpServer } from "@verdict/mcp";
+} from "@verdict-lang/compiler";
+import { startVerdictLspServer } from "@verdict-lang/lsp";
+import { startVerdictMcpServer } from "@verdict-lang/mcp";
 import {
   VALID_TEMPLATES,
   getTemplateFiles,

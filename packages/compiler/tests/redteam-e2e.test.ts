@@ -8,7 +8,7 @@ import {
   type AuthUser,
   type VerdictDbAdapter,
   type VerdictLogger,
-} from "@verdict/runtime";
+} from "@verdict-lang/runtime";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -93,8 +93,8 @@ function transpileToEsm(source: string, fileName: string): string {
 
 function rewriteServerImports(js: string, honoUrl: string, zodUrl: string): string {
   return js
-    .replaceAll('"@verdict/runtime"', JSON.stringify(runtimeEntryUrl))
-    .replaceAll("'@verdict/runtime'", JSON.stringify(runtimeEntryUrl))
+    .replaceAll('"@verdict-lang/runtime"', JSON.stringify(runtimeEntryUrl))
+    .replaceAll("'@verdict-lang/runtime'", JSON.stringify(runtimeEntryUrl))
     .replaceAll('"hono"', JSON.stringify(honoUrl))
     .replaceAll("'hono'", JSON.stringify(honoUrl))
     .replaceAll('"zod"', JSON.stringify(zodUrl))

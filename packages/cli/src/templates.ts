@@ -52,12 +52,12 @@ function saasFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect sqlite --out src/generated",
     },
     dependencies: {
-      "@verdict/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.0",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.0",
     },
   };
 
@@ -156,12 +156,12 @@ endpoint POST archiveProject(actor: AuthUser, orgId: Id, slug: String) -> { id: 
     },
     {
       path: "src/server.ts",
-      content: `import { createApiKeyActorResolver, type ApiKeyRecord } from "@verdict/runtime/auth";
+      content: `import { createApiKeyActorResolver, type ApiKeyRecord } from "@verdict-lang/runtime/auth";
 import {
   createSqliteDb,
   createSqliteIdempotencyStore,
   createSqliteRateLimiter,
-} from "@verdict/runtime/sqlite";
+} from "@verdict-lang/runtime/sqlite";
 import { createVerdictApp } from "./generated/server.js";
 
 const apiKeyRecords = new Map<string, ApiKeyRecord>();
@@ -246,12 +246,12 @@ function agentApiFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect sqlite --out src/generated",
     },
     dependencies: {
-      "@verdict/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.0",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.0",
     },
   };
 
@@ -331,13 +331,13 @@ endpoint DELETE purgeTicket(actor: AuthUser, id: Id) -> { deleted: Bool }
   createApiKeyActorResolver,
   createHmacApprovalVerifier,
   type ApiKeyRecord,
-} from "@verdict/runtime/auth";
+} from "@verdict-lang/runtime/auth";
 import {
   createSqliteAgentBudgetStore,
   createSqliteDb,
   createSqliteIdempotencyStore,
   createSqliteRateLimiter,
-} from "@verdict/runtime/sqlite";
+} from "@verdict-lang/runtime/sqlite";
 import { createVerdictApp } from "./generated/server.js";
 
 export {
@@ -445,12 +445,12 @@ function workersFiles(projectName: string): TemplateFile[] {
       build: "verdict build spec/app.vrd --dialect postgres --out src/generated",
     },
     dependencies: {
-      "@verdict/runtime": "^0.8.0",
+      "@verdict-lang/runtime": "^0.8.0",
       hono: "^4.12.23",
       zod: "^4.6.7",
     },
     devDependencies: {
-      "@verdict/cli": "^0.8.0",
+      "@verdict-lang/cli": "^0.8.0",
     },
   };
 
@@ -515,13 +515,13 @@ endpoint POST createDocument(actor: AuthUser, tenantId: Id, slug: String, title:
       content: `import {
   createJwksVerifier,
   createJwtActorResolver,
-} from "@verdict/runtime/auth";
+} from "@verdict-lang/runtime/auth";
 import {
   createPostgresDb,
   createPostgresIdempotencyStore,
   createPostgresRateLimiter,
   type PgQueryable,
-} from "@verdict/runtime/postgres";
+} from "@verdict-lang/runtime/postgres";
 import { createVerdictApp } from "./generated/server.js";
 
 export interface WorkerEnv {
@@ -592,8 +592,8 @@ Browser-pure Cloudflare Workers starter specified with Verdict.
 ## Highlights
 
 - Zero \`node:*\` imports in \`src/worker.ts\`.
-- JWT/JWKS verification via Web Crypto (\`@verdict/runtime/auth\`).
-- PostgreSQL adapter with advisory-locked durable rate limit and idempotency stores (\`@verdict/runtime/postgres\`).
+- JWT/JWKS verification via Web Crypto (\`@verdict-lang/runtime/auth\`).
+- PostgreSQL adapter with advisory-locked durable rate limit and idempotency stores (\`@verdict-lang/runtime/postgres\`).
 
 ## Commands
 

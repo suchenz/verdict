@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/compiler",
+  "name": "@verdict-lang/compiler",
   "version": "0.8.0",
   "description": "Verdict language lexer, parser, static checker, builtin QF_LIA + Z3 SMT verifier, spec-lock, and codegen.",
   "license": "Apache-2.0",
@@ -38,6 +38,6 @@
     "z3-solver": "^5.5.0"
   },
   "devDependencies": {
-    "@verdict/runtime": "workspace:*"
+    "@verdict-lang/runtime": "workspace:*"
   }
 }

@@ -1,4 +1,4 @@
-# @verdict/audit
+# @verdict-lang/audit
 
 Universal shadow-audit, schema/route importers, drift detection, and static security advisories for existing SaaS and web applications without rewriting them.
 

@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/playground",
+  "name": "@verdict-lang/playground",
   "version": "0.8.0",
   "private": true,
   "description": "Interactive browser playground running the Verdict compiler and Z3 WASM verifier locally.",
@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@verdict/compiler": "workspace:*",
+    "@verdict-lang/compiler": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

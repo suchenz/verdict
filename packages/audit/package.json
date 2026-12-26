@@ -1,5 +1,5 @@
 {
-  "name": "@verdict/audit",
+  "name": "@verdict-lang/audit",
   "version": "0.8.0",
   "description": "Universal shadow-audit, schema/route importers, and drift detection for existing SaaS and web applications.",
   "license": "Apache-2.0",
@@ -35,6 +35,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@verdict/compiler": "workspace:*"
+    "@verdict-lang/compiler": "workspace:*"
   }
 }

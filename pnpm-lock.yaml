@@ -20,22 +20,22 @@ importers:
 
   packages/audit:
     dependencies:
-      '@verdict/compiler':
+      '@verdict-lang/compiler':
         specifier: workspace:*
         version: link:../compiler
 
   packages/cli:
     dependencies:
-      '@verdict/audit':
+      '@verdict-lang/audit':
         specifier: workspace:*
         version: link:../audit
-      '@verdict/compiler':
+      '@verdict-lang/compiler':
         specifier: workspace:*
         version: link:../compiler
-      '@verdict/lsp':
+      '@verdict-lang/lsp':
         specifier: workspace:*
         version: link:../lsp
-      '@verdict/mcp':
+      '@verdict-lang/mcp':
         specifier: workspace:*
         version: link:../mcp
 
@@ -45,13 +45,13 @@ importers:
         specifier: ^5.5.0
         version: 5.5.0
     devDependencies:
-      '@verdict/runtime':
+      '@verdict-lang/runtime':
         specifier: workspace:*
         version: link:../runtime
 
   packages/lsp:
     dependencies:
-      '@verdict/compiler':
+      '@verdict-lang/compiler':
         specifier: workspace:*
         version: link:../compiler
 
@@ -60,10 +60,10 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.3
         version: 1.32.3(zod@4.6.7)
-      '@verdict/audit':
+      '@verdict-lang/audit':
         specifier: workspace:*
         version: link:../audit
-      '@verdict/compiler':
+      '@verdict-lang/compiler':
         specifier: workspace:*
         version: link:../compiler
       zod:
@@ -72,7 +72,7 @@ importers:
 
   packages/playground:
     dependencies:
-      '@verdict/compiler':
+      '@verdict-lang/compiler':
         specifier: workspace:*
         version: link:../compiler
       react:

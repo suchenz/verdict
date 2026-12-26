@@ -69,7 +69,7 @@ node packages/cli/dist/cli.js lock my-api/app.vrd
 node packages/cli/dist/cli.js build my-api/app.vrd --dialect postgres --out dist/my-api
 ```
 
-Connect Verdict to Cursor, Claude Code, or another MCP-capable coding agent by running `node packages/cli/dist/cli.js mcp`, and point the agent to [AGENTS.md](AGENTS.md) and [skills/verdict/SKILL.md](skills/verdict/SKILL.md). To try Verdict in the browser, open [playground.verdict-lang.workers.dev](https://playground.verdict-lang.workers.dev) or run `pnpm --filter @verdict/playground dev` locally.
+Connect Verdict to Cursor, Claude Code, or another MCP-capable coding agent by running `node packages/cli/dist/cli.js mcp`, and point the agent to [AGENTS.md](AGENTS.md) and [skills/verdict/SKILL.md](skills/verdict/SKILL.md). To try Verdict in the browser, open [playground.verdict-lang.workers.dev](https://playground.verdict-lang.workers.dev) or run `pnpm --filter @verdict-lang/playground dev` locally.
 
 ## Share anonymized feedback
 

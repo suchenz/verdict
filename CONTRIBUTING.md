@@ -17,7 +17,7 @@ pnpm test
 
 - Keep `strict: true` and `noUncheckedIndexedAccess: true` clean across every package.
 - Avoid `as any`, `eval`, `new Function`, and raw SQL/HTML string concatenation.
-- Keep `@verdict/compiler` free of `node:*` imports so the browser playground stays self-contained.
+- Keep `@verdict-lang/compiler` free of `node:*` imports so the browser playground stays self-contained.
 - Every new diagnostic code (`VRD-E...`) needs a negative test proving the vulnerable case fails, plus a positive test showing the fixed case passes.
 - Do not weaken existing `policy`, `invariant`, or agentic guardrail rules in `examples/`.
 
