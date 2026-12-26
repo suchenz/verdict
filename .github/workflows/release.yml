@@ -25,7 +25,6 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - name: Check browser purity (no node:* imports)
         run: node -e "const fs=require('fs'),path=require('path');function walk(d){const out=[];for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())out.push(...walk(p));else if(e.name.endsWith('.ts'))out.push(p);}return out;}const files=[...walk('packages/compiler/src'),'packages/runtime/src/index.ts','packages/runtime/src/postgres.ts','packages/runtime/src/auth.ts'];const re=/(?:from|import|require)\s*\(?\s*[\x27\x22\x60]node:/;const bad=files.filter(f=>re.test(fs.readFileSync(f,'utf8')));if(bad.length){console.error('Disallowed node:* imports in:',bad);process.exit(1);}"
@@ -43,9 +42,10 @@ jobs:
       - run: pnpm demo
       - run: pnpm bench
       - run: pnpm audit --audit-level=high
-      # Configure granular NPM_TOKEN in the `npm-release` GitHub Environment for initial publish
-      # (provenance is attested via id-token: write). Once packages exist on npm and npm >= 11.5.1
-      # is used, you may switch to tokenless npm OIDC Trusted Publishing.
-      - run: pnpm -r publish --access public --provenance --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # All 6 @verdict-lang/* packages use tokenless npm OIDC Trusted Publishing
+      # (GitHub Actions: suchenz/verdict, release.yml, environment npm-release).
+      # Upgrade npm to >= 11.5.1 because Node 22 ships with npm 10.x.
+      - name: Upgrade npm CLI for OIDC Trusted Publishing
+        run: npm install -g "npm@^11.5.1" && npm --version
+      - name: Publish packages via npm OIDC Trusted Publishing
+        run: pnpm -r publish --access public --provenance --no-git-checks
